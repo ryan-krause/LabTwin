@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {LabSimulation,comparePolicies,FRIDGE} from './engine';
+import {LabSimulation,comparePolicies,FRIDGE,INSTRUMENT} from './engine';
 import {DEFAULT_CONFIG,validateConfig} from './config';
 import {runExperiment,estimate} from './experiment';
+import {aisleRoute,BENCHES,OPEN_LAB_AISLE_Z,OPEN_LAB_ENTRY_Z,READER_DOOR_X} from './layout';
 
 test('same configuration reproduces the same complete event history',()=>{
   const a=new LabSimulation('qr',42),b=new LabSimulation('qr',42);
@@ -14,7 +15,7 @@ test('small interactive advances and one batch advance agree',()=>{
 });
 test('material is conserved, custody stays consistent and reader capacity is respected',()=>{
   const sim=new LabSimulation('qr',42);const initial=sim.vials.reduce((sum,v)=>sum+v.volume,0);
-  for(let t=0;t<3000;t++){
+  for(let t=0;t<7200&&sim.completed<27;t++){
     sim.advance(1,true);const s=sim.snapshot();assert.ok(s.instrument.length<=2);assert.equal(new Set(s.instrument).size,s.instrument.length);
     for(const v of s.vials){assert.ok(v.volume>=0);if(v.holder)assert.equal(v.location,v.holder);if(v.location==='discarded')assert.equal(v.volume,0);}
     const uses=s.events.filter(e=>e.action.startsWith('Experiment used')).length;
@@ -70,15 +71,17 @@ test('repeated experiments reproduce raw runs, and interval calculation covers a
   const config={...DEFAULT_CONFIG,replications:5};assert.deepEqual(runExperiment(config),runExperiment(config));const e=estimate([1,2,3,4,5]);assert.equal(e.mean,3);assert.ok(Math.abs(e.low-1.03707)<.001);assert.ok(Math.abs(e.high-4.96293)<.001);
 });
 
-test('staff use the central aisle when walking from a bench to the fridge',()=>{
-  const sim=new LabSimulation();
+test('operators start at the open lab islands and use its aisle to reach the fridge',()=>{
+  const sim = new LabSimulation();
+  assert.deepEqual(sim.snapshot().scientists.map(s=>s.position), BENCHES);
   sim.advance(2);
-  const scientist=sim.snapshot().scientists[0];
-  assert.deepEqual(scientist.route,[scientist.from,[scientist.from[0],0],[FRIDGE[0],0],FRIDGE]);
-  const distance = Math.abs(scientist.from[1]) + Math.abs(FRIDGE[1]) + Math.abs(FRIDGE[0] - scientist.from[0]);
-  const midpoint = Math.abs(scientist.from[1]) + Math.abs(FRIDGE[0] - scientist.from[0]) / 2;
-  sim.advance((scientist.travelEnd - scientist.travelStart) * midpoint / distance);
-  const [x,z]=sim.snapshot().scientists[0].position;
-  assert.equal(z,0);
-  assert.ok(FRIDGE[0]<x&&x<scientist.from[0]);
+  const scientist = sim.snapshot().scientists[0];
+  assert.deepEqual(scientist.route, [scientist.from, [scientist.from[0], OPEN_LAB_AISLE_Z], FRIDGE]);
+});
+
+test('operator paths to and from the reader pass through the wet lab doorway',()=>{
+  const doorway = [READER_DOOR_X, OPEN_LAB_ENTRY_Z];
+  const outbound = aisleRoute(BENCHES[0], INSTRUMENT);
+  assert.ok(outbound.some(([x,z])=>x===doorway[0]&&z===doorway[1]));
+  assert.deepEqual(aisleRoute(INSTRUMENT, BENCHES[0]), [...outbound].reverse());
 });

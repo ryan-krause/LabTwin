@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Html, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { BayFurnishings, Box, EquipmentModel, OpenLabIsland, equipment } from './LabEquipment';
-import { BENCH_CENTERS, FRIDGE_MODEL, READER_MODEL, WASTE_MODEL } from './simulation/layout';
+import { BENCH_CENTERS, FRIDGE_MODEL, OPEN_ISLAND_CENTERS, OPEN_LAB_OFFSET, READER_MODEL, WASTE_MODEL } from './simulation/layout';
 import type {Snapshot, Scientist} from './simulation/engine';
 
 function Label({position,children,active=false}:{position:[number,number,number];children:React.ReactNode;active?:boolean}){
@@ -26,7 +26,7 @@ function Bench({x}:{x:number}){
   </group>;
 }
 function Fridge({onClick,selected}:{onClick:()=>void;selected:boolean}){
-  return <group position={[FRIDGE_MODEL[0],0,FRIDGE_MODEL[1]]} onClick={e=>{e.stopPropagation();onClick();}} onPointerOver={()=>{document.body.style.cursor='pointer';}} onPointerOut={()=>{document.body.style.cursor='auto';}}>
+  return <group position={[FRIDGE_MODEL[0],0,FRIDGE_MODEL[1]]} rotation={[0,-Math.PI/2,0]} onClick={e=>{e.stopPropagation();onClick();}} onPointerOver={()=>{document.body.style.cursor='pointer';}} onPointerOut={()=>{document.body.style.cursor='auto';}}>
     <Box position={[0,1.18,0]} size={[1.45,2.36,1.05]} color="#d9e3df"/>
     <Box position={[0,1.25,.55]} size={[1.27,1.95,.08]} color="#315b60"/>
     <Box position={[0,1.25,.61]} size={[1.07,1.68,.035]} color="#89aba6"/>
@@ -98,7 +98,7 @@ function LabBay({center,number}:{center:number;number:number}) {
 }
 
 function OpenLab() {
-  return <group position={[0,0,-1.9]}>
+  return <group position={[0,0,OPEN_LAB_OFFSET]}>
     <Box position={[0,0,9.5]} size={[19,.08,6.4]} color="#dce6e7"/>
     <Box position={[-9.5,.32,9.5]} size={[.14,.64,6.4]} color="#a5bdb4"/>
     <Box position={[9.5,.18,9.5]} size={[.14,.36,6.4]} color="#abbfbd"/>
@@ -108,7 +108,7 @@ function OpenLab() {
     </mesh>
     {Array.from({length:5},(_,i)=><Box key={i} position={[9.5,1.2,6.3+i*1.6]} size={[.068,1.72,.055]} color="#829ea5"/>)}
     <Box position={[9.5,2.07,9.5]} size={[.068,.06,6.4]} color="#829ea5"/>
-    {[-6,0,6].map(x=><OpenLabIsland key={x} x={x}/>)}
+    {OPEN_ISLAND_CENTERS.map(x=><OpenLabIsland key={x} x={x}/>)}
     <Label position={[0,.08,12.05]}>Open wet lab</Label>
   </group>;
 }

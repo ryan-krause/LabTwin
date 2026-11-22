@@ -1,4 +1,4 @@
-import {AISLE_Z,BENCHES,FRIDGE,INSTRUMENT,WASTE,type Point} from './layout';
+import {aisleRoute,distance,BENCHES,FRIDGE,INSTRUMENT,WASTE,type Point} from './layout';
 export {BENCHES,FRIDGE,INSTRUMENT} from './layout';
 export type {Point} from './layout';
 import {DEFAULT_CONFIG,validateConfig,type ScenarioConfig} from './config';
@@ -11,15 +11,6 @@ export interface CustodyEvent { id:number; time:number; actor:string; vialId:str
 export interface OperatorAction { id:number; scientistId:string; vialId:string; kind:'checkout'|'usage'|'return'|'discard'; expected:string }
 export interface Snapshot { time:number; policy:Policy; config:ScenarioConfig; misplacedReturns:number; operatorSeconds:number; manualUpdates:number; scientists:Scientist[]; vials:Vial[]; events:CustodyEvent[]; pending:OperatorAction[]; completed:number; searches:number; searchSeconds:number; queueSeconds:number; scans:number; skipped:number; discarded:number; accuracy:number; instrument:string[]; instrumentQueue:string[]; fridgeQueue:string[] }
 interface Scheduled { time:number; order:number; kind:string; scientistId:string }
-const distance=(a:Point,b:Point)=>Math.abs(b[0]-a[0])+Math.abs(b[1]-a[1]);
-
-function aisleRoute(from:Point,to:Point):Point[] {
-  // Route between station approach points along the open wet-lab aisle.
-  const fromAisle:Point=[from[0],AISLE_Z];
-  const toAisle:Point=[to[0],AISLE_Z];
-  return [from,fromAisle,toAisle,to].filter((point,i,points)=>i===0||distance(point,points[i-1])>0);
-}
-
 function positionOnRoute(route:Point[],fraction:number):Point {
   const lengths=route.slice(1).map((end,i)=>distance(route[i],end));
   let remaining=lengths.reduce((total,length)=>total+length,0)*fraction;
@@ -67,7 +58,7 @@ export class LabSimulation {
   }
 
   private acquireFridge(s:Scientist){
-    if(this.fridge){s.stage='queued';s.task='Waiting for fridge access';this.fridgeQueue.push(s.id);s.position=[FRIDGE[0]+this.fridgeQueue.length*.7,FRIDGE[1]];this.waitingSince.set(s.id,this.time);return;}
+    if(this.fridge){s.stage='queued';s.task='Waiting for fridge access';this.fridgeQueue.push(s.id);s.position=[FRIDGE[0]-this.fridgeQueue.length*.7,FRIDGE[1]];this.waitingSince.set(s.id,this.time);return;}
     s.position=[...FRIDGE];
     this.fridge=s.id;s.stage='searching';s.task=`Finding ${this.vial(s).name} · ${this.vial(s).slot}`;this.searches++;
     const c=this.config;const [min,max]=this.policy==='qr'?[c.qrSearchMin,c.qrSearchMax]:[c.manualSearchMin,c.manualSearchMax];const duration=min+this.taskDraw(s,'search')*(max-min)+(this.vial(s).actualSlot!==this.vial(s).recordedSlot?c.misplacedSearchSeconds:0);this.searchSeconds+=duration;this.schedule(duration,'found',s.id);
