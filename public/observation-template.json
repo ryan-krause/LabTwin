@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "status": "blank template; no observations",
+  "context": {
+    "lab": "",
+    "collectionDate": "",
+    "workflow": "",
+    "observerNotes": ""
+  },
+  "observations": [],
+  "observationFields": {
+    "anonymousOperatorId": "Use an anonymous code",
+    "policy": "manual or qr",
+    "searchSeconds": "Arrival at fridge to correct vial located",
+    "scanSeconds": "Per QR scan, separate from search",
+    "phoneEntrySeconds": "Consumption entry action only",
+    "updateOpportunities": "Number of actions offered or required",
+    "updatesCompleted": "Number actually completed",
+    "nonemptyReturns": "Number returned with material remaining",
+    "misplacedReturns": "Number placed in incorrect slot",
+    "notes": "Interruptions, exclusions, context"
+  }
+}

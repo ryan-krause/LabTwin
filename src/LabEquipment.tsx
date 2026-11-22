@@ -1,0 +1,132 @@
+import { Html } from '@react-three/drei';
+
+type Vector = [number, number, number];
+
+export function Box({position=[0,0,0],size=[1,1,1],color='#fff',radius=.035,...props}:{position?:[number,number,number];size?:[number,number,number];color?:string;radius?:number;onClick?:()=>void}){
+  return <mesh position={position} castShadow receiveShadow {...props}><boxGeometry args={size}/><meshStandardMaterial color={color} roughness={.7}/></mesh>;
+}
+
+export const equipment = [
+  {id:'cabinet', name:'Biosafety cabinet', position:[-7.9,0,-2.9], rotation:0, labelHeight:2.6, description:'Cell culture room. Enclosed workspace with a front sash and work surface.'},
+  {id:'incubator', name:'CO₂ incubator', position:[-6.1,0,-2.9], rotation:0, labelHeight:2.15, description:'Cell culture room. Maintains a controlled environment for culture vessels.'},
+  {id:'centrifuge', name:'Benchtop centrifuge', position:[.25,0,-3.1], rotation:0, labelHeight:1.9, description:'Shared equipment. Separates sample components by spinning.'},
+  {id:'microscope', name:'Inverted microscope', position:[-8.75,0,1.05], rotation:Math.PI/2, labelHeight:2.15, description:'Imaging station. Views samples from below the stage.'},
+  {id:'hood', name:'Chemical fume hood', position:[7.6,0,-2.9], rotation:0, labelHeight:2.75, description:'Chemistry support room. Captures vapors at an enclosed work surface.'},
+  {id:'sink', name:'Lab sink', position:[.0,0,3.65], rotation:Math.PI, labelHeight:1.65, description:'Utility area. Sink and counter for general lab cleanup.'},
+] satisfies {id:string;name:string;position:Vector;rotation:number;labelHeight:number;description:string}[];
+
+function Worktop({width=1.45}:{width?:number}) {
+  return <>
+    <Box position={[0,.47,0]} size={[width-.1,.94,.86]} color="#abc3ba"/>
+    <Box position={[0,.98,0]} size={[width,.08,1]} color="#edf1eb"/>
+    <Box position={[0,.72,.442]} size={[width*.56,.045,.04]} color="#63877f"/>
+  </>;
+}
+
+function Hood({chemical}:{chemical:boolean}) {
+  return <>
+    <Worktop width={1.85}/>
+    <Box position={[0,1.65,-.41]} size={[1.8,1.28,.12]} color="#c8d7d3"/>
+    {[-.86,.86].map(x=><Box key={x} position={[x,1.54,0]} size={[.12,1.05,.95]} color="#d6e2dc"/>)}
+    <Box position={[0,2.12,0]} size={[1.85,.35,1]} color={chemical?'#bfb49b':'#729398'}/>
+    <mesh position={[0,1.7,.465]}><boxGeometry args={[1.6,.47,.025]}/><meshStandardMaterial color="#abd8dc" transparent opacity={.36}/></mesh>
+    <Box position={[0,1.46,.49]} size={[1.63,.045,.045]} color="#45666c"/>
+    <Box position={[.59,2.12,.512]} size={[.29,.13,.03]} color="#2d5359"/>
+    <Box position={[0,1.032,.34]} size={[1.58,.025,.17]} color="#758f8c"/>
+    {chemical&&<Box position={[0,2.43,-.27]} size={[.58,.27,.43]} color="#b0c2bd"/>}
+  </>;
+}
+
+export function OpenLabIsland({x}:{x:number}) {
+  return <group position={[x,0,9.6]}>
+    <Box position={[0,.96,0]} size={[1.75,.1,3.3]} color="#54656b"/>
+    {[-.52,.52].map(side=><group key={side}>
+      <Box position={[side,.46,.59]} size={[.64,.9,1.82]} color="#edf1ed"/>
+      <Box position={[side,.53,.66]} size={[.60,.51,.72]} color="#e2e9e5"/>
+      <Box position={[side,.73,.29]} size={[.3,.025,.03]} color="#8ca09e"/>
+      <Box position={[side,.45,-1.28]} size={[.64,.88,.48]} color="#edf1ed"/>
+      <Box position={[side,.87,-.55]} size={[.62,.12,.98]} color="#e8eeea"/>
+      <Box position={[side,1.06,.95]} size={[.53,.1,.27]} color="#6794a1"/>
+    </group>)}
+    {[-1.08,.96].map(z=><Box key={z} position={[0,1.51,z]} size={[.1,1.02,.10]} color="#bacac6"/>)}
+    {[1.45,1.83].map(y=><Box key={y} position={[0,y,-.05]} size={[.68,.06,2.14]} color="#e4ebe6"/>)}
+    {[-.77,-.18,.43].map((z,i)=><Box key={z} position={[.07,1.56,z]} size={[.38,.16,.41]} color={['#7da6bd','#9db792','#d0a66c'][i]}/>)}
+    <Box position={[0,1.023,1.28]} size={[1.05,.04,.58]} color="#aabcbc"/>
+    <Box position={[0,1.052,1.28]} size={[.83,.018,.41]} color="#4a656c"/>
+    <Box position={[.22,1.23,1]} size={[.05,.39,.055]} color="#bdccca"/>
+    <Box position={[.22,1.4,1.13]} size={[.055,.05,.31]} color="#bdccca"/>
+    <Box position={[.57,1.22,-.75]} size={[.41,.41,.52]} color="#ebf0eb"/>
+    <Box position={[.57,1.24,-.48]} size={[.3,.13,.023]} color="#6d989c"/>
+  </group>;
+}
+
+export function BayFurnishings() {
+  return <>
+    {[8.55,10.65].map(z=><group key={z} position={[-2.43,0,z]} rotation={[0,Math.PI/2,0]}>
+      <Hood chemical={false}/>
+    </group>)}
+    <group position={[2.43,0,9.75]} rotation={[0,-Math.PI/2,0]}>
+      <Worktop width={4.4}/>
+      {[-.95,.95].map(x=><Box key={x} position={[x,.43,.45]} size={[1.65,.58,.05]} color="#dfe8df"/>)}
+      {[1.65,2.05].map(height=><Box key={height} position={[0,height,-.27]} size={[4.4,.06,.52]} color="#e8eee8"/>)}
+      {[-1.6,-.9,.6,1.3].map((x,i)=><Box key={x} position={[x,1.79,-.22]} size={[.48,.2,.37]} color={['#89a9b4','#7cac92','#ceb57b','#9eadd0'][i]}/>)}
+      <Box position={[.74,1.36,.02]} size={[.61,.4,.075]} color="#41565d"/>
+      <Box position={[.74,1.36,.064]} size={[.53,.32,.02]} color="#8ab5c2"/>
+      <Box position={[.74,1.11,.02]} size={[.09,.15,.11]} color="#556f74"/>
+      <Box position={[.74,1.026,.27]} size={[.43,.03,.16]} color="#556f74"/>
+    </group>
+    <group position={[-2.28,0,12.15]} rotation={[0,Math.PI,0]}><Incubator/></group>
+  </>;
+}
+
+function Incubator() {
+  return <>
+    <Box position={[0,.32,0]} size={[1.12,.64,.86]} color="#a5bdb4"/>
+    <Box position={[0,1.18,0]} size={[1.16,1.1,.92]} color="#e3e8de"/>
+    <Box position={[0,1.13,.479]} size={[1.02,.84,.07]} color="#c9ded7"/>
+    <Box position={[-.43,1.12,.54]} size={[.055,.42,.06]} color="#4d6f6b"/>
+    <Box position={[.27,1.63,.51]} size={[.39,.14,.03]} color="#355b60"/>
+  </>;
+}
+
+function Centrifuge() {
+  return <>
+    <Worktop/>
+    <Box position={[0,1.19,0]} size={[1.01,.35,.84]} color="#e4e9e2"/>
+    <mesh position={[0,1.39,-.065]} castShadow><cylinderGeometry args={[.35,.37,.12,20]}/><meshStandardMaterial color="#537b8a"/></mesh>
+    <Box position={[.19,1.2,.435]} size={[.39,.12,.04]} color="#385e6b"/>
+  </>;
+}
+
+function Microscope() {
+  return <>
+    <Worktop/>
+    <Box position={[0,1.105,0]} size={[.76,.17,.65]} color="#7b9c9e"/>
+    <Box position={[0,1.39,-.236]} size={[.21,.55,.21]} color="#e5eae2"/>
+    <Box position={[0,1.38,.01]} size={[.49,.055,.41]} color="#344e55"/>
+    <Box position={[0,1.6,-.15]} size={[.28,.16,.32]} color="#cbd8d2"/>
+    <Box position={[0,1.28,.05]} size={[.14,.13,.14]} color="#6a9299"/>
+    {[-.09,.09].map(x=><mesh key={x} position={[x,1.72,-.04]} rotation={[Math.PI/5,0,0]} castShadow><cylinderGeometry args={[.054,.052,.22,10]}/><meshStandardMaterial color="#344e55"/></mesh>)}
+  </>;
+}
+
+function Sink() {
+  return <>
+    <Worktop/>
+    <Box position={[0,1.025,.08]} size={[.74,.045,.59]} color="#68888b"/>
+    <Box position={[0,1.05,.08]} size={[.53,.008,.43]} color="#3f6267"/>
+    <Box position={[0,1.22,-.31]} size={[.055,.38,.06]} color="#acc7c7"/>
+    <Box position={[0,1.39,-.17]} size={[.055,.055,.32]} color="#acc7c7"/>
+  </>;
+}
+
+const models = {incubator:Incubator, centrifuge:Centrifuge, microscope:Microscope, sink:Sink};
+
+export function EquipmentModel({item,selected,onSelect}:{item:typeof equipment[number];selected:boolean;onSelect:()=>void}) {
+  const Model=models[item.id as keyof typeof models];
+  return <group position={item.position} rotation={[0,item.rotation,0]} onClick={event=>{event.stopPropagation();onSelect();}}>
+    {Model?<Model/>:<Hood chemical={item.id==='hood'}/>}
+    {selected&&<Html position={[0,item.labelHeight,0]} center style={{pointerEvents:'none'}}><div className="scene-label active">{item.name}</div></Html>}
+    {selected&&<mesh position={[0,.03,0]} rotation={[-Math.PI/2,0,0]}><ringGeometry args={[.97,1.04,36]}/><meshBasicMaterial color="#dca849"/></mesh>}
+  </group>;
+}
