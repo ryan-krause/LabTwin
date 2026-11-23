@@ -130,3 +130,21 @@ table{font-size:12px}td small{font-size:11px}.storage-map strong{font-size:12px}
 .workflow-catalog summary{cursor:pointer;font-weight:600}
 .workflow-catalog li{padding:.2rem 0}
 .request-summary{text-align:left;padding:.6rem .8rem;color:#50655f}
+
+.operator-card .fr-action-form { display: grid; gap: 9px; margin-top: 10px; }
+.operator-card .fr-field-row { display: grid; gap: 7px; }
+.operator-card .fr-action-form label { display: grid; gap: 4px; font-size: .83rem; }
+.operator-card .fr-action-form input:not([type=checkbox]) { width: 100%; padding: 7px; }
+.operator-card .fr-action-form .fr-checkbox { display: flex; align-items: center; }
+.operator-card .fr-scan-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.operator-card .fr-scanner video { width: 100%; margin-bottom: 6px; }
+.operator-card .fr-error { color: #9b2727; }
+.operator-card .fr-label img { max-width: 100%; object-fit: contain; }
+.operator-card .fr-label { margin: 8px 0; }
+.operator-card .fr-label figcaption, .operator-card .fr-label figcaption span { display: block; }
+.fridge-app-link { display: inline-flex; align-items: center; gap: 6px; color: inherit; font-size: .85rem; font-weight: 650; white-space: nowrap; }
+.operator-card .fr-rehearsal-search, .operator-card .fr-code-form { margin: 8px 0; }
+.operator-card .fr-rehearsal-search label { display: grid; gap: 4px; }
+.operator-card .fr-rehearsal-search ul { margin: 6px 0; padding-left: 18px; }
+.operator-card .fr-code-form { display: flex; gap: 6px; }
+.operator-card .fr-code-form input { min-width: 0; flex: 1; }

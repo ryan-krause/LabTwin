@@ -209,3 +209,16 @@ test('H&E uses chemistry, external scanning and digital review, then stocks out'
     assert.equal(result.specimens.find(item=>item.id===request.specimenId)?.location,'CHEM-RACK');
   }
 });
+
+test('QR rehearsal rejects downstream updates after a skipped checkout', ()=>{
+  const sim=new LabSimulation('qr');
+  sim.advance(100);
+  const checkout=sim.pending[0];
+  sim.resolve(checkout.id,false);
+  for(let i=0;i<600&&!sim.pending.some(action=>action.kind==='usage');i++)sim.advance(1);
+  const usage=sim.pending.find(action=>action.kind==='usage'&&action.vialId===checkout.vialId)!;
+  assert.match(usage.rejection??'', /Check out this vial first/);
+  sim.resolve(usage.id,true);
+  assert.equal(sim.snapshot().rejected,1);
+  assert.ok(sim.snapshot().events.some(event=>event.action.startsWith('Inventory rejected usage')));
+});

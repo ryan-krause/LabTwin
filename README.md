@@ -11,6 +11,27 @@ npm test
 npm run build
 ```
 
+## Antibody Fridge MVP
+
+Use Node 22.13+ and run `npm install` followed by `npm run dev`. Open the standalone inventory at `/fridge.html?mode=pilot`. On localhost, the bare `/fridge.html` page shows the shared LabSim inventory. For a local build, use `npm run build` followed by `npm run preview` to serve both pages and the inventory API.
+
+- Search by antibody, target, lot, vial ID, rack, or slot. A vial record shows its location or current holder, remaining volume, and custody history.
+- Open **QR label** on a vial and download its PNG. The code links directly to that vial using the address where the label was generated. In the web app, **Scan vial** offers a live camera, QR photo capture, and manual vial ID entry. A supported phone's native camera can also open URL labels.
+- Check a vial out under your name. Record the experiment ID and used volume. Check remaining stock in at its physical slot, or confirm disposal. The SQLite transaction records each successful action and its timestamp. Occupied slots, stale edits, and overdrafts are rejected.
+- The default database is `data/fridge.sqlite`, seeded on first launch with nine fictional vials. To use an Excel export in a separate SQLite file, run `FRIDGE_DB=data/pilot.sqlite FRIDGE_SEED=empty npm run dev` and use **Import CSV**. Match the downloadable template, use one row per vial, and enter volume in µL. The import adds vials atomically and rejects duplicate IDs or occupied slots. Operator names are self-entered for local evaluation.
+
+### Phone pilot
+
+On the same trusted Wi-Fi, run `FRIDGE_HOST=0.0.0.0 npm run dev` and open `http://<Mac-LAN-IP>:5173/fridge.html` on the phone. Use **QR photo** to capture a label through the device camera. For the in-page live camera on a phone, serve the LAN address over HTTPS with a certificate trusted by the phone. Set `FRIDGE_TLS_KEY` and `FRIDGE_TLS_CERT` to the local key and certificate paths when starting the server. Set `FRIDGE_PHONE_ORIGIN` to the reachable LAN origin, or save it as one line in `data/fridge-phone-origin.txt`. Shared LabSim labels generated on localhost then use the LAN address. Generate standalone pilot labels from the address serving that pilot database. Regenerate labels if the Wi-Fi address changes. Keep this local pilot on a trusted network.
+
+### Evaluate in LabSim
+
+Select **QR-assisted**, leave **Automate operator actions** off, and run. Confirm each pending task in LabSim or open **Fridge inventory** in its header to confirm the task from a browser. On the phone, open `/fridge.html?mode=simulation` on the LAN address and choose the pending vial or scan its code from the simulation inventory. The phone acts for the assigned scientist. Checkouts, uses, returns, and disposals all go through LabSim's custody rules and appear in the same SQLite inventory. Keep the LabSim tab open so it can process the phone confirmations.
+
+The shared simulation inventory uses `data/simulation-fridge.sqlite`. Opening or reloading LabSim, using **Reset simulation**, switching policies, or applying assumptions starts a new run and restores the nine demo vials, clearing that run's custody history and pending tasks. Pausing, resuming, refreshing only the fridge, and running **Compare policies** preserve the current run. Use one LabSim tab per shared run. The standalone **Pilot inventory** still uses its own SQLite file and records independent checkouts across refreshes and server restarts.
+
+Use **Edit assumptions** to enter observed spreadsheet and QR search times, scan and form-entry times, and action completion rates. **Compare policies** reports experiment throughput, search and operator time, accuracy, misplaced returns, skipped actions, and rejected inventory actions. A missed checkout can leave later use and return actions blocked by the inventory record. An accepted check-in records the slot. Quantity changes are captured by use and disposal actions. LabSim still models physical work continuing after an inventory update fails.
+
 ## Prototype scope
 
 Three scientists retrieve antibodies, prepare assays, queue for a two-slot reader, consume 25 µL, and return or discard vials. Nine individually identified vials have lots, storage slots, quantities, holders and reservations. The fridge serializes retrieval access. Staff follow simplified aisle routes; collision avoidance, return access contention, reagent stability and scientific outcome models are future work.
