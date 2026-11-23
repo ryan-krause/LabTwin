@@ -2,8 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {LabSimulation,comparePolicies,FRIDGE,INSTRUMENT} from './engine';
 import {DEFAULT_CONFIG,validateConfig} from './config';
+import {reserveDeparture,STAFF_CLEARANCE} from './traffic';
 import {runExperiment,estimate} from './experiment';
-import {aisleRoute,BENCHES,OPEN_LAB_AISLE_Z,OPEN_LAB_ENTRY_Z,READER_DOOR_X} from './layout';
+import {aisleRoute,BAY_WORKSTATIONS,SPECIMEN_STATIONS,specimenRoute,BENCHES,OPEN_LAB_AISLE_Z,floorPlan,WASTE,CHEMISTRY_WASTE} from './layout';
 
 test('same configuration reproduces the same complete event history',()=>{
   const a=new LabSimulation('qr',42),b=new LabSimulation('qr',42);
@@ -33,6 +34,7 @@ test('manual moves do not silently update inventory; QR confirmations reconcile 
   const [manual,qr]=comparePolicies();assert.ok(manual.completed>0);assert.ok(qr.completed>0);assert.ok(manual.accuracy<qr.accuracy);assert.ok(qr.scans>0);
   // A fixed comparison horizon can fall between a physical move and its scan.
   const settled=new LabSimulation('qr',42);settled.advance(7200,true);assert.equal(settled.snapshot().accuracy,1);
+  assert.ok(settled.snapshot().antibodyStockouts>0);
 });
 test('enabling automation resolves already waiting operator prompts',()=>{
   const sim=new LabSimulation('qr');sim.advance(100);assert.ok(sim.pending.length>0);
@@ -73,15 +75,137 @@ test('repeated experiments reproduce raw runs, and interval calculation covers a
 
 test('operators start at the open lab islands and use its aisle to reach the fridge',()=>{
   const sim = new LabSimulation();
-  assert.deepEqual(sim.snapshot().scientists.map(s=>s.position), BENCHES);
+  assert.deepEqual(sim.snapshot().scientists.filter(s=>s.bay===undefined).map(s=>s.position), BENCHES);
   sim.advance(2);
   const scientist = sim.snapshot().scientists[0];
-  assert.deepEqual(scientist.route, [scientist.from, [scientist.from[0], OPEN_LAB_AISLE_Z], FRIDGE]);
+  assert.deepEqual(scientist.route, [scientist.from, [scientist.from[0], OPEN_LAB_AISLE_Z], [FRIDGE[0], OPEN_LAB_AISLE_Z], FRIDGE]);
 });
 
-test('operator paths to and from the reader pass through the wet lab doorway',()=>{
-  const doorway = [READER_DOOR_X, OPEN_LAB_ENTRY_Z];
-  const outbound = aisleRoute(BENCHES[0], INSTRUMENT);
-  assert.ok(outbound.some(([x,z])=>x===doorway[0]&&z===doorway[1]));
-  assert.deepEqual(aisleRoute(INSTRUMENT, BENCHES[0]), [...outbound].reverse());
+test('approved workflow routes clear equipment and walls with operator clearance',()=>{
+  for(const from of [...BENCHES,FRIDGE,INSTRUMENT,WASTE,CHEMISTRY_WASTE]){
+    for(const to of [...BENCHES,FRIDGE,INSTRUMENT,WASTE,CHEMISTRY_WASTE]){
+      const route=aisleRoute(from,to);
+      for(const [i,a] of route.slice(0,-1).entries()){
+        const b=route[i+1];
+        for(const p of floorPlan){
+          const dx=(p.rotated?p.depth:p.width)/2+.26;
+          const dz=(p.rotated?p.width:p.depth)/2+.26;
+          assert.ok(Math.max(a[0],b[0])<=p.x-dx || Math.min(a[0],b[0])>=p.x+dx ||
+            Math.max(a[1],b[1])<=p.z-dz || Math.min(a[1],b[1])>=p.z+dz, p.name);
+        }
+      }
+    }
+  }
+});
+
+test('bay staff share equipment and return distinct specimens to their rack slots',()=>{
+  const sim = new LabSimulation('qr');
+  const initial = sim.snapshot();
+  assert.deepEqual(initial.scientists.filter(s=>s.bay).map(s=>s.position), BAY_WORKSTATIONS.map(b=>b.desk));
+  let observedParallelUse=false;
+  for(let i=0;i<300;i++){
+    sim.advance(15,true);
+    const equipment=sim.snapshot().specimenEquipment;
+    observedParallelUse ||= Boolean(equipment.centrifuge.active && equipment['centrifuge-2'].active);
+  }
+  const result=sim.snapshot();
+  assert.ok(observedParallelUse);
+  const chilled=result.specimens.filter(item=>item.experiment!=='H&E staining');
+  assert.equal(chilled.length,6);
+  assert.ok(chilled.every(item=>item.location==='FRIDGE-02' && item.status==='archived' && !item.holder));
+  assert.deepEqual(result.specimens.map(item=>item.slot),initial.specimens.map(item=>item.slot));
+  assert.equal(result.scientists.filter(s=>s.bay).reduce((n,s)=>n+s.experiments,0),8);
+});
+
+test('specimen routes clear furnishings and partitions',()=>{
+  const stops=['desk','cabinet',...Object.keys(SPECIMEN_STATIONS)] as Parameters<typeof specimenRoute>[1][];
+  for(const bay of [1,2])for(const from of stops)for(const to of stops){
+    if(from===to)continue;
+    const route=specimenRoute(bay,from,to);
+    route.slice(1).forEach((b,index)=>{
+      const a=route[index];
+      for(const p of floorPlan){
+        const dx=(p.rotated?p.depth:p.width)/2+.26;
+        const dz=(p.rotated?p.width:p.depth)/2+.26;
+        assert.ok(Math.max(a[0],b[0])<=p.x-dx || Math.min(a[0],b[0])>=p.x+dx ||
+          Math.max(a[1],b[1])<=p.z-dz || Math.min(a[1],b[1])>=p.z+dz,
+          `${bay} ${from} to ${to}: ${a} → ${b} crosses ${p.id}`);
+      }
+    });
+  }
+});
+
+test('configured arrivals dispatch eligible requests FIFO and stop at specimen stockout',()=>{
+  const sim=new LabSimulation('manual',42,{
+    ...DEFAULT_CONFIG,flowArrivalRate:60,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:0,
+  });
+  sim.advance(59,true);
+  assert.equal(sim.snapshot().requests.length,0);
+  sim.advance(121,true);
+  const early=sim.snapshot().requests;
+  assert.deepEqual(early.map(r=>r.arrivedAt),[60,120,180]);
+  assert.deepEqual(early.map(r=>r.technicianId),['s3','s4',null]);
+  sim.advance(2400,true);
+  const final=sim.snapshot();
+  const completed=final.requests.filter(r=>r.completedAt!==null);
+  assert.equal(completed.length,2);
+  assert.ok(completed.every(r=>r.assignedAt!>=r.arrivedAt && r.step===6));
+  assert.ok(final.requests.slice(2).every(r=>r.stockout && r.technicianId===null));
+  assert.ok(final.specimens.filter(s=>s.experiment==='Flow cytometry').every(s=>s.remaining===0));
+  assert.ok(final.specimens.filter(s=>s.experiment!=='Flow cytometry').every(s=>s.remaining===1));
+});
+
+test('zero arrival rates prevent work and older assumptions get default rates',()=>{
+  const old={...DEFAULT_CONFIG} as Partial<typeof DEFAULT_CONFIG>;
+  delete old.flowArrivalRate;
+  assert.equal(validateConfig(old).flowArrivalRate,DEFAULT_CONFIG.flowArrivalRate);
+  const sim=new LabSimulation('manual',42,{
+    ...DEFAULT_CONFIG,antibodyArrivalRate:0,flowArrivalRate:0,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:0,
+  });
+  sim.advance(7200,true);
+  assert.equal(sim.snapshot().requests.length,0);
+  assert.equal(sim.snapshot().completed,0);
+  assert.equal(sim.snapshot().searches,0);
+});
+
+test('walking reservations prevent simultaneous staff paths from crossing',()=>{
+  const westbound={route:[[3,0],[-3,0]] as [number,number][],travelStart:0,travelEnd:12};
+  assert.ok(reserveDeparture(0,[[-3,0],[3,0]],12,[westbound])>0);
+  assert.equal(reserveDeparture(0,[[-3,2],[3,2]],12,[westbound]),0);
+  const sim=new LabSimulation('qr');
+  let sawYield=false;
+  for(let i=0;i<1200;i++){
+    sim.advance(1,true);
+    const {scientists,time}=sim.snapshot();
+    const walking=scientists.filter(s=>s.stage==='walking');
+    sawYield ||= walking.some(s=>s.travelStart>time);
+    const moving=walking.filter(s=>s.travelStart<=time && time<s.travelEnd);
+    for(const [i,a] of moving.entries()){
+      for(const b of moving.slice(i+1)){
+        assert.ok(Math.hypot(a.position[0]-b.position[0],a.position[1]-b.position[1])>=STAFF_CLEARANCE-1e-8);
+      }
+    }
+  }
+  assert.ok(sawYield);
+});
+
+test('H&E uses chemistry, external scanning and digital review, then stocks out',()=>{
+  const sim=new LabSimulation('manual',42,{
+    ...DEFAULT_CONFIG,antibodyArrivalRate:0,flowArrivalRate:0,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:120,
+  });
+  sim.advance(3000,true);
+  const result=sim.snapshot();
+  const completed=result.requests.filter(request=>request.completedAt!==null);
+  assert.equal(completed.length,2);
+  assert.ok(completed.every(request=>request.step===7));
+  assert.ok(result.requests.filter(request=>request.completedAt===null).every(request=>request.stockout));
+  assert.equal(result.histologyReagentBatches,0);
+  assert.equal(result.histologyWasteBatches,2);
+  for(const request of completed){
+    const actions=result.events.filter(event=>event.vialId===request.specimenId).map(event=>event.action);
+    assert.deepEqual(actions.filter(action=>action.endsWith(' started')),[
+      'H&E staining and coverslipping started','External slide scanning started','Slide review started',
+    ]);
+    assert.equal(result.specimens.find(item=>item.id===request.specimenId)?.location,'CHEM-RACK');
+  }
 });

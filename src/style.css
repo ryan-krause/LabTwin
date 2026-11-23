@@ -113,3 +113,20 @@ table{font-size:12px}td small{font-size:11px}.storage-map strong{font-size:12px}
   background: #fff;
 }
 .equipment-toolbar p { flex: 1 1 250px; color: #51695d; }
+
+.workflow-steps ol{padding-left:1.4rem;margin:.6rem 0}
+.workflow-steps li{padding:.35rem 0;color:#50655f}
+.workflow-steps li small{display:block;font-size:.7rem}
+.workflow-steps li[aria-current="step"]{font-weight:700;color:#285c4d}
+
+.inspector-tabs{display:flex;gap:.35rem;flex-wrap:wrap}
+.inspector-tabs button{padding:.4rem .55rem;font-size:.8rem}
+.inspector-tabs button[aria-pressed="true"]{background:#e6efe7;border-color:#9cb7aa;color:#285c4d}
+.stock-summary{list-style:none;padding:0;margin:.9rem 0;font-size:.82rem}
+.stock-summary li{display:flex;justify-content:space-between;gap:.5rem;padding:.35rem 0}
+.detail-tabs{flex-wrap:wrap}
+.workflow-catalog{padding:.4rem 1rem;max-height:18rem;overflow:auto}
+.workflow-catalog details{padding:.6rem 0;border-bottom:1px solid #e6ebe3}
+.workflow-catalog summary{cursor:pointer;font-weight:600}
+.workflow-catalog li{padding:.2rem 0}
+.request-summary{text-align:left;padding:.6rem .8rem;color:#50655f}

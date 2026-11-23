@@ -1,19 +1,9 @@
+import {floorPlan,type Piece} from './simulation/layout';
 import { Html } from '@react-three/drei';
-
-type Vector = [number, number, number];
 
 export function Box({position=[0,0,0],size=[1,1,1],color='#fff',radius=.035,...props}:{position?:[number,number,number];size?:[number,number,number];color?:string;radius?:number;onClick?:()=>void}){
   return <mesh position={position} castShadow receiveShadow {...props}><boxGeometry args={size}/><meshStandardMaterial color={color} roughness={.7}/></mesh>;
 }
-
-export const equipment = [
-  {id:'cabinet', name:'Biosafety cabinet', position:[-7.9,0,-2.9], rotation:0, labelHeight:2.6, description:'Cell culture room. Enclosed workspace with a front sash and work surface.'},
-  {id:'incubator', name:'CO₂ incubator', position:[-6.1,0,-2.9], rotation:0, labelHeight:2.15, description:'Cell culture room. Maintains a controlled environment for culture vessels.'},
-  {id:'centrifuge', name:'Benchtop centrifuge', position:[.25,0,-3.1], rotation:0, labelHeight:1.9, description:'Shared equipment. Separates sample components by spinning.'},
-  {id:'microscope', name:'Inverted microscope', position:[-8.75,0,1.05], rotation:Math.PI/2, labelHeight:2.15, description:'Imaging station. Views samples from below the stage.'},
-  {id:'hood', name:'Chemical fume hood', position:[7.6,0,-2.9], rotation:0, labelHeight:2.75, description:'Chemistry support room. Captures vapors at an enclosed work surface.'},
-  {id:'sink', name:'Lab sink', position:[.0,0,3.65], rotation:Math.PI, labelHeight:1.65, description:'Utility area. Sink and counter for general lab cleanup.'},
-] satisfies {id:string;name:string;position:Vector;rotation:number;labelHeight:number;description:string}[];
 
 function Worktop({width=1.45}:{width?:number}) {
   return <>
@@ -37,8 +27,8 @@ function Hood({chemical}:{chemical:boolean}) {
   </>;
 }
 
-export function OpenLabIsland({x}:{x:number}) {
-  return <group position={[x,0,9.6]}>
+export function OpenLabIsland() {
+  return <group>
     <Box position={[0,.96,0]} size={[1.75,.1,3.3]} color="#54656b"/>
     {[-.52,.52].map(side=><group key={side}>
       <Box position={[side,.46,.59]} size={[.64,.9,1.82]} color="#edf1ed"/>
@@ -60,12 +50,8 @@ export function OpenLabIsland({x}:{x:number}) {
   </group>;
 }
 
-export function BayFurnishings() {
+function BayDesk(){
   return <>
-    {[8.55,10.65].map(z=><group key={z} position={[-2.43,0,z]} rotation={[0,Math.PI/2,0]}>
-      <Hood chemical={false}/>
-    </group>)}
-    <group position={[2.43,0,9.75]} rotation={[0,-Math.PI/2,0]}>
       <Worktop width={4.4}/>
       {[-.95,.95].map(x=><Box key={x} position={[x,.43,.45]} size={[1.65,.58,.05]} color="#dfe8df"/>)}
       {[1.65,2.05].map(height=><Box key={height} position={[0,height,-.27]} size={[4.4,.06,.52]} color="#e8eee8"/>)}
@@ -74,8 +60,6 @@ export function BayFurnishings() {
       <Box position={[.74,1.36,.064]} size={[.53,.32,.02]} color="#8ab5c2"/>
       <Box position={[.74,1.11,.02]} size={[.09,.15,.11]} color="#556f74"/>
       <Box position={[.74,1.026,.27]} size={[.43,.03,.16]} color="#556f74"/>
-    </group>
-    <group position={[-2.28,0,12.15]} rotation={[0,Math.PI,0]}><Incubator/></group>
   </>;
 }
 
@@ -120,13 +104,75 @@ function Sink() {
   </>;
 }
 
-const models = {incubator:Incubator, centrifuge:Centrifuge, microscope:Microscope, sink:Sink};
+function Monitor(){
+  return <>
+    <Box position={[0,1.27,0]} size={[.08,.43,.1]} color="#5c706e"/>
+    <Box position={[0,1.48,0]} size={[.81,.51,.08]} color="#344d56"/>
+    <Box position={[0,1.48,.047]} size={[.72,.42,.015]} color="#88b8c2"/>
+    <Box position={[0,1.05,.24]} size={[.49,.035,.19]} color="#677b78"/>
+  </>;
+}
 
-export function EquipmentModel({item,selected,onSelect}:{item:typeof equipment[number];selected:boolean;onSelect:()=>void}) {
-  const Model=models[item.id as keyof typeof models];
-  return <group position={item.position} rotation={[0,item.rotation,0]} onClick={event=>{event.stopPropagation();onSelect();}}>
-    {Model?<Model/>:<Hood chemical={item.id==='hood'}/>}
-    {selected&&<Html position={[0,item.labelHeight,0]} center style={{pointerEvents:'none'}}><div className="scene-label active">{item.name}</div></Html>}
-    {selected&&<mesh position={[0,.03,0]} rotation={[-Math.PI/2,0,0]}><ringGeometry args={[.97,1.04,36]}/><meshBasicMaterial color="#dca849"/></mesh>}
+export function UprightFridge({showRacks=false}:{showRacks?:boolean}){
+  return <>
+    <Box position={[0,1.18,0]} size={[1.45,2.36,1.05]} color="#d9e3df"/>
+    <Box position={[0,1.25,.55]} size={[1.27,1.95,.08]} color={showRacks?"#315b60":"#879e9d"}/>
+    <Box position={[0,1.25,.61]} size={[1.07,1.68,.035]} color={showRacks?"#89aba6":"#d1dfdc"}/>
+    {showRacks&&[.65,1.1,1.55].map((y,i)=><group key={y}><Box position={[0,y,.67]} size={[1.05,.045,.35]} color="#d1dfd9"/>{[-.32,0,.32].map(x=><Box key={x} position={[x,y+.14,.72]} size={[.25,.23,.26]} color={['#e1bd70','#a4bdb0','#c4a7b9'][i]}/>)}</group>)}
+    <Box position={[.53,1.3,.72]} size={[.05,.56,.07]} color="#e6eeeb"/>
+    <Box position={[.27,2.24,.57]} size={[.32,.12,.03]} color="#163f46"/>
+  </>;
+}
+
+export const equipment=floorPlan.filter(p=>!p.kind.startsWith('wall') && !['reader','fridge','waste','waste-chemistry'].includes(p.id));
+function Furnishing({piece:p}:{piece:Piece}){
+  // Models use local X across the work surface and face positive Z.
+  const facing=(model:React.ReactNode,width:number,depth:number,angle=0)=>{
+    const sideways=Math.abs(angle)===Math.PI/2;
+    return <group scale={[p.width/(sideways?depth:width),1,p.depth/(sideways?width:depth)]}>
+      <group rotation={[0,angle,0]}>{model}</group>
+    </group>;
+  };
+  if(/^island-\d$/.test(p.id))return <OpenLabIsland/>;
+  if(p.id.includes('-bsc-'))return facing(<Hood chemical={false}/>,1.85,1.04,Math.PI/2);
+  if(p.id.startsWith('bay-')&&p.id.endsWith('-desk'))return facing(<BayDesk/>,4.4,1,-Math.PI/2);
+  if(p.id.endsWith('-co2'))return facing(<Incubator/>,1.16,1.02,Math.PI);
+  switch(p.id){
+    case 'chem-hood':return facing(<Hood chemical/>,1.85,1.04);
+    case 'chem-prep-worktop':return facing(<><Worktop/>
+      <Box position={[-.42,1.08,-.25]} size={[.42,.14,.24]} color="#7d9996"/>
+      {[-.52,-.39].map(x=><Box key={x} position={[x,1.21,-.25]} size={[.055,.21,.17]} color="#d4e2dd"/>)}
+    </>,1.45,1,-Math.PI/2);
+    case 'centrifuge':case 'centrifuge-2':return facing(<Centrifuge/>,1.45,1);
+    case 'scope':return facing(<Microscope/>,1.45,1,Math.PI/2);
+    case 'sink':case 'chem-cleanup-sink':return facing(<Sink/>,1.45,1);
+    case 'specimen-fridge':return <group rotation={[0,Math.PI/2,0]}><UprightFridge/></group>;
+    case 'ddpcr':return facing(<><Worktop/>
+      <Box position={[-.32,1.36,0]} size={[.61,.66,.79]} color="#e1e8e6"/>
+      <Box position={[-.32,1.42,.4]} size={[.43,.34,.035]} color="#46666f"/>
+      <Box position={[-.32,1.23,.423]} size={[.25,.035,.025]} color="#a8cbca"/>
+      <Box position={[.34,1.24,0]} size={[.54,.43,.67]} color="#cbd9d6"/>
+      <Box position={[.34,1.47,0]} size={[.5,.08,.64]} color="#547986"/>
+    </>,1.45,1);
+    case 'flow-analyzer':return facing(<><Worktop/>
+      <Box position={[0,1.36,0]} size={[1.05,.68,.72]} color="#d6e2e2"/>
+      <Box position={[-.22,1.39,.37]} size={[.41,.29,.03]} color="#446673"/>
+      <Box position={[.34,1.22,.37]} size={[.19,.27,.04]} color="#627a83"/>
+    </>,1.45,1);
+    case 'inventory':return facing(<><Worktop/><Monitor/>
+      <Box position={[.44,1.05,.25]} size={[.22,.055,.18]} color="#425b63"/>
+      <Box position={[.44,1.16,.25]} size={[.075,.19,.07]} color="#687f84"/>
+      <Box position={[.44,1.25,.29]} size={[.095,.075,.16]} color="#425b63"/>
+    </>,1.45,1,Math.PI/2);
+    case 'image-review':
+      return facing(<><Worktop/><Monitor/></>,1.45,1);
+    default:return facing(<Worktop/>,1.45,1);
+  }
+}
+
+export function EquipmentModel({item,selected,onSelect}:{item:Piece;selected:boolean;onSelect:()=>void}){
+  return <group position={[item.x,0,item.z]} rotation={[0,item.rotated?Math.PI/2:0,0]} onClick={e=>{e.stopPropagation();onSelect();}}>
+    <Furnishing piece={item}/>
+    {selected&&<Html position={[0,2.55,0]} center style={{pointerEvents:'none'}}><div className="scene-label active">{item.name}</div></Html>}
   </group>;
 }
