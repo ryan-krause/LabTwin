@@ -4,25 +4,46 @@ A browser-based R&D lab simulation using React, TypeScript, React Three Fiber an
 
 ## Run
 
+Use Node 22.13 or newer. Install dependencies with `npm install`, then run these in separate terminals from the project root:
+
 ```sh
-npm install
+# Terminal 1: standalone inventory API (http://127.0.0.1:3001)
+npm run server
+
+# Terminal 2: frontend (http://127.0.0.1:5173)
 npm run dev
-npm test
-npm run build
 ```
+
+Vite forwards `/api` requests to the independent Node server. Frontend reloads do not restart the API. Run `npm test` for the simulation, database and HTTP integration tests.
+
+### Build and run
+
+```sh
+npm run build
+# Terminal 1: compiled Node API, with no Vite or tsx runtime dependency
+npm start
+# Terminal 2: preview built frontend, forwarding /api to the Node API
+npm run preview
+```
+
+The build writes frontend files to `dist/` and the Node API to `dist-server/`. For deployment, run `npm start` with production dependencies installed, serve `dist/` through a static web server, and route `/api` to the Node service on the same public origin. Persist the API's database directory across restarts. Vite preview is for local build verification.
+
+The API binds to `127.0.0.1:3001` by default. Set `FRIDGE_API_HOST` and `FRIDGE_API_PORT` (or `PORT`) on the API process to change the listener. Set `FRIDGE_API_ORIGIN` on Vite to proxy to a different API address. When running both on the same computer, setting the same `FRIDGE_API_PORT` for both processes also works. `GET /api/health` reports process health; inventory endpoints open and validate their databases when used. SIGINT/SIGTERM stop accepting new connections, allow in-flight requests to finish, and close SQLite connections.
+
+Database and label settings belong to the **API process**: `FRIDGE_DB`, `FRIDGE_SEED`, `FRIDGE_SIMULATION_DB` (default `data/simulation-fridge.sqlite`) and `FRIDGE_PHONE_ORIGIN`. Frontend network settings belong to **Vite**: `FRIDGE_HOST`, `FRIDGE_TLS_KEY` and `FRIDGE_TLS_CERT`.
 
 ## Antibody Fridge MVP
 
-Use Node 22.13+ and run `npm install` followed by `npm run dev`. Open the standalone inventory at `/fridge.html?mode=pilot`. On localhost, the bare `/fridge.html` page shows the shared LabSim inventory. For a local build, use `npm run build` followed by `npm run preview` to serve both pages and the inventory API.
+Start the API and frontend as described above. Open the standalone inventory at `/fridge.html?mode=pilot`. On localhost, the bare `/fridge.html` page shows the shared LabSim inventory. For a local build, run `npm start` alongside `npm run preview`; preview serves both pages and forwards inventory requests to the API.
 
 - Search by antibody, target, lot, vial ID, rack, or slot. A vial record shows its location or current holder, remaining volume, and custody history.
 - Open **QR label** on a vial and download its PNG. The code links directly to that vial using the address where the label was generated. In the web app, **Scan vial** offers a live camera, QR photo capture, and manual vial ID entry. A supported phone's native camera can also open URL labels.
 - Check a vial out under your name. Record the experiment ID and used volume. Check remaining stock in at its physical slot, or confirm disposal. The SQLite transaction records each successful action and its timestamp. Occupied slots, stale edits, and overdrafts are rejected.
-- The default database is `data/fridge.sqlite`, seeded on first launch with nine fictional vials. To use an Excel export in a separate SQLite file, run `FRIDGE_DB=data/pilot.sqlite FRIDGE_SEED=empty npm run dev` and use **Import CSV**. Match the downloadable template, use one row per vial, and enter volume in µL. The import adds vials atomically and rejects duplicate IDs or occupied slots. Operator names are self-entered for local evaluation.
+- The default database is `data/fridge.sqlite`, seeded on first launch with nine fictional vials. To use an Excel export in a separate SQLite file, run `FRIDGE_DB=data/pilot.sqlite FRIDGE_SEED=empty npm run server` and use **Import CSV**. Match the downloadable template, use one row per vial, and enter volume in µL. The import adds vials atomically and rejects duplicate IDs or occupied slots. Operator names are self-entered for local evaluation.
 
 ### Phone pilot
 
-On the same trusted Wi-Fi, run `FRIDGE_HOST=0.0.0.0 npm run dev` and open `http://<Mac-LAN-IP>:5173/fridge.html` on the phone. Use **QR photo** to capture a label through the device camera. For the in-page live camera on a phone, serve the LAN address over HTTPS with a certificate trusted by the phone. Set `FRIDGE_TLS_KEY` and `FRIDGE_TLS_CERT` to the local key and certificate paths when starting the server. Set `FRIDGE_PHONE_ORIGIN` to the reachable LAN origin, or save it as one line in `data/fridge-phone-origin.txt`. Shared LabSim labels generated on localhost then use the LAN address. Generate standalone pilot labels from the address serving that pilot database. Regenerate labels if the Wi-Fi address changes. Keep this local pilot on a trusted network.
+Keep `npm run server` running. On the same trusted Wi-Fi, run `FRIDGE_HOST=0.0.0.0 npm run dev` and open `http://<Mac-LAN-IP>:5173/fridge.html` on the phone. Use **QR photo** to capture a label through the device camera. For the in-page live camera on a phone, serve the LAN address over HTTPS with a certificate trusted by the phone. Set `FRIDGE_TLS_KEY` and `FRIDGE_TLS_CERT` to the local key and certificate paths when starting Vite. Set `FRIDGE_PHONE_ORIGIN` on the API process to the reachable LAN origin, or save it as one line in `data/fridge-phone-origin.txt`. Shared LabSim labels generated on localhost then use the LAN address. Generate standalone pilot labels from the address serving that pilot database. Regenerate labels if the Wi-Fi address changes. Keep this local pilot on a trusted network.
 
 ### Evaluate in LabSim
 

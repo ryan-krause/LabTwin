@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": false,
+    "noEmit": false,
+    "rootDir": ".",
+    "outDir": "dist-server"
+  },
+  "include": ["server/index.ts", "server/api.ts", "server/fridge.ts", "src/fridge/model.ts"]
+}

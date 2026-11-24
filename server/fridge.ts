@@ -4,7 +4,7 @@ import {dirname, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {parse} from 'csv-parse/sync';
-import {actionLabels, createDemoInventory, custodyConflict, simulationActionError, SLOT_PATTERN, VIAL_PATTERN, type SimulationInventoryPrompt, type SimulationInventoryState, type SimulationInventoryUpdate, type VialAction, type VialRecord} from '../src/fridge/model';
+import {actionLabels, createDemoInventory, custodyConflict, simulationActionError, SLOT_PATTERN, VIAL_PATTERN, type SimulationInventoryPrompt, type SimulationInventoryState, type SimulationInventoryUpdate, type VialAction, type VialRecord} from '../src/fridge/model.js';
 
 class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -285,13 +285,22 @@ function phoneOrigin() {
   return null;
 }
 
-export function fridgeMiddleware() {
+export interface FridgeOptions {
+  databasePath?: string;
+  simulationDatabasePath?: string;
+  seed?: boolean;
+}
+
+export function fridgeMiddleware(options: FridgeOptions = {}) {
+  const pilotPath = resolve(options.databasePath ?? process.env.FRIDGE_DB ?? 'data/fridge.sqlite');
+  const simulationPath = resolve(options.simulationDatabasePath ?? process.env.FRIDGE_SIMULATION_DB ?? 'data/simulation-fridge.sqlite');
+  const seed = options.seed ?? process.env.FRIDGE_SEED !== 'empty';
   let store: ReturnType<typeof openFridge> | undefined;
   let simulationStore: ReturnType<typeof openFridge> | undefined;
   function connectedSimulation() {
     if (simulationStore) return simulationStore;
-    const path = resolve('data/simulation-fridge.sqlite');
-    const pilot = resolve(process.env.FRIDGE_DB ?? 'data/fridge.sqlite');
+    const path = simulationPath;
+    const pilot = pilotPath;
     const simFile = statSync(path, {throwIfNoEntry: false});
     const pilotFile = statSync(pilot, {throwIfNoEntry: false});
     if (pilot === path || (simFile && pilotFile && simFile.dev === pilotFile.dev && simFile.ino === pilotFile.ino)) {
@@ -322,7 +331,7 @@ export function fridgeMiddleware() {
         if (req.method === 'POST' && endpoint === 'confirm') return send(202, sim.confirmSimulation(await readJson(req)));
         throw new RequestError(404, 'Unknown simulation inventory endpoint.');
       }
-      store ??= openFridge();
+      store ??= openFridge(pilotPath, seed);
       const match = /^\/api\/fridge\/vials\/([A-Z0-9-]{1,40})(\/actions)?$/.exec(pathname);
       if (req.method === 'GET' && pathname === '/api/fridge/vials') return send(200, {vials: store.list()});
       if (req.method === 'GET' && match && !match[2]) return send(200, store.details(match[1]));

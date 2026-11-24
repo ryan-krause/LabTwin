@@ -6,8 +6,11 @@
   "scripts": {
     "dev": "vite",
     "preview": "vite preview",
-    "build": "tsc -b && vite build",
-    "test": "node --import tsx --test src/simulation/engine.test.ts server/fridge.test.ts"
+    "build": "tsc -b && npm run build:server && vite build",
+    "test": "node --import tsx --test src/simulation/engine.test.ts server/fridge.test.ts server/api.test.ts",
+    "server": "node --import tsx server/index.ts",
+    "start": "node dist-server/server/index.js",
+    "build:server": "tsc -p tsconfig.server.json"
   },
   "dependencies": {
     "@react-three/drei": "^10.0.0",
