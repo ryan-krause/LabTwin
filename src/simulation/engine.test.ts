@@ -76,7 +76,7 @@ test('repeated experiments reproduce raw runs, and interval calculation covers a
 test('operators start at the open lab islands and use its aisle to reach the fridge',()=>{
   const sim = new LabSimulation();
   assert.deepEqual(sim.snapshot().scientists.filter(s=>s.bay===undefined).map(s=>s.position), BENCHES);
-  sim.advance(2);
+  sim.advance(3600/DEFAULT_CONFIG.antibodyArrivalRate);
   const scientist = sim.snapshot().scientists[0];
   assert.deepEqual(scientist.route, [scientist.from, [scientist.from[0], OPEN_LAB_AISLE_Z], [FRIDGE[0], OPEN_LAB_AISLE_Z], FRIDGE]);
 });
@@ -137,7 +137,7 @@ test('specimen routes clear furnishings and partitions',()=>{
 
 test('configured arrivals dispatch eligible requests FIFO and stop at specimen stockout',()=>{
   const sim=new LabSimulation('manual',42,{
-    ...DEFAULT_CONFIG,flowArrivalRate:60,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:0,
+    ...DEFAULT_CONFIG,antibodyArrivalRate:0,flowArrivalRate:60,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:0,
   });
   sim.advance(59,true);
   assert.equal(sim.snapshot().requests.length,0);
@@ -221,4 +221,85 @@ test('QR rehearsal rejects downstream updates after a skipped checkout', ()=>{
   sim.resolve(usage.id,true);
   assert.equal(sim.snapshot().rejected,1);
   assert.ok(sim.snapshot().events.some(event=>event.action.startsWith('Inventory rejected usage')));
+});
+
+
+test('all workflows wait for their first arrival and share visible request records',()=>{
+  const sim=new LabSimulation('qr',42,{
+    ...DEFAULT_CONFIG,antibodyArrivalRate:60,flowArrivalRate:60,ddpcrArrivalRate:60,microscopyArrivalRate:60,histologyArrivalRate:60,
+  });
+  sim.advance(59);
+  const before=sim.snapshot();
+  assert.equal(before.requests.length,0);
+  assert.ok(before.scientists.every(s=>s.stage==='idle' && !s.requestId && !s.vialId && !s.specimenId));
+  assert.equal(before.searches,0);
+  sim.advance(1);
+  const arrived=sim.snapshot();
+  assert.equal(arrived.requests.length,7);
+  assert.equal(new Set(arrived.requests.map(r=>r.id)).size,7);
+  assert.ok(arrived.requests.every(r=>r.arrivedAt===60));
+  assert.equal(arrived.requests.filter(r=>r.kind==='antibody').length,3);
+  assert.equal(arrived.requests.filter(r=>r.kind==='specimen').length,4);
+  assert.equal(arrived.requests.filter(r=>r.technicianId===null).length,2);
+  for(const scientist of arrived.scientists){
+    const request=arrived.requests.find(r=>r.id===scientist.requestId)!;
+    assert.ok(request);
+    assert.equal(request.technicianId,scientist.id);
+    assert.equal(request.assignedAt,60);
+    assert.equal(request.kind,scientist.bay===undefined?'antibody':'specimen');
+  }
+});
+
+test('busy staff take the oldest ready request from the shared queue',()=>{
+  const sim=new LabSimulation('manual',42,{
+    ...DEFAULT_CONFIG,antibodyArrivalRate:120,flowArrivalRate:120,ddpcrArrivalRate:120,microscopyArrivalRate:0,histologyArrivalRate:0,
+  });
+  for(let t=0;t<1800;t++){
+    const before=sim.snapshot();
+    sim.advance(1,true);
+    const after=sim.snapshot();
+    for(const request of after.requests.filter(r=>r.assignedAt!==null && before.requests.find(old=>old.id===r.id)?.assignedAt===null)){
+      const earlier=after.requests.slice(0,after.requests.indexOf(request));
+      assert.ok(earlier.every(r=>r.kind!==request.kind || r.stockout || r.assignedAt!==null));
+    }
+  }
+  const result=sim.snapshot();
+  assert.ok(result.requests.some(r=>r.kind==='antibody' && r.assignedAt!>r.arrivedAt));
+  assert.ok(result.requests.some(r=>r.kind==='specimen' && r.assignedAt!>r.arrivedAt));
+});
+
+test('request lifecycle tracks work, completion, custody IDs and stockouts without phantom assignments',()=>{
+  const sim=new LabSimulation('qr');
+  for(let t=0;t<3600;t++){
+    sim.advance(1,true);
+    const snapshot=sim.snapshot();
+    for(const scientist of snapshot.scientists){
+      const active=snapshot.requests.filter(r=>r.technicianId===scientist.id && r.completedAt===null);
+      assert.ok(active.length<=1);
+      if(scientist.requestId){
+        assert.equal(active.length,1);
+        assert.equal(active[0].id,scientist.requestId);
+      }else assert.equal(active.length,0);
+    }
+    for(const request of snapshot.requests){
+      if(request.assignedAt!==null) assert.ok(request.assignedAt>=request.arrivedAt);
+      if(request.completedAt!==null) assert.ok(request.completedAt>=request.assignedAt!);
+      if(request.stockout) assert.equal(request.technicianId,null);
+    }
+    for(const action of snapshot.pending){
+      const request=snapshot.requests.find(r=>r.id===action.experimentId)!;
+      assert.equal(request.kind,'antibody');
+      assert.equal(request.technicianId,action.scientistId);
+      assert.equal(request.vialId,action.vialId);
+      assert.equal(request.completedAt,null);
+    }
+  }
+  const result=sim.snapshot();
+  const antibodies=result.requests.filter(r=>r.kind==='antibody');
+  assert.equal(antibodies.filter(r=>r.completedAt!==null).length,27);
+  assert.equal(result.completed,27);
+  assert.ok(antibodies.filter(r=>r.completedAt!==null).every(r=>r.step===5));
+  assert.equal(antibodies.filter(r=>r.stockout).length,result.antibodyStockouts);
+  assert.ok(result.antibodyStockouts>0);
+  assert.ok(result.requests.filter(r=>r.kind==='specimen' && r.completedAt!==null).length>0);
 });

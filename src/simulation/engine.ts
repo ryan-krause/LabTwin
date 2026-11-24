@@ -4,12 +4,12 @@ import {aisleRoute,distance,specimenRoute,BAY_WORKSTATIONS,BENCHES,FRIDGE,INSTRU
 export {BENCHES,FRIDGE,INSTRUMENT} from './layout';
 export type {Point} from './layout';
 import {DEFAULT_CONFIG,validateConfig,type ScenarioConfig} from './config';
-import {createSpecimens,SPECIMEN_EQUIPMENT,SPECIMEN_EXPERIMENTS,SPECIMEN_FRIDGE,HISTOLOGY,SLIDE_RACK,type ExperimentRequest,type Specimen,type SpecimenEquipment,type EquipmentUse} from './specimens';
+import {createSpecimens,SPECIMEN_EQUIPMENT,SPECIMEN_EXPERIMENTS,SPECIMEN_FRIDGE,HISTOLOGY,SLIDE_RACK,type ExperimentRequest,type AntibodyTarget,type Specimen,type SpecimenEquipment,type EquipmentUse} from './specimens';
 export type Policy = 'manual' | 'qr';
 
 export type Stage = 'idle'|'walking'|'searching'|'operator'|'preparing'|'queued'|'processing'|'returning';
 export interface Vial { id:string; name:string; target:string; lot:string; slot:string; actualSlot:string; recordedSlot:string; volume:number; recordedVolume:number; location:string; recordedLocation:string; holder:string|null; reservedBy:string|null }
-export interface Scientist { id:string; name:string; role:string; color:string; bay?:number; specimenId?:string; stage:Stage; task:string; vialId:string|null; position:Point; from:Point; destination:Point; route:Point[]; travelStart:number; travelEnd:number; experiments:number }
+export interface Scientist { id:string; name:string; role:string; color:string; bay?:number; requestId?:string; specimenId?:string; stage:Stage; task:string; vialId:string|null; position:Point; from:Point; destination:Point; route:Point[]; travelStart:number; travelEnd:number; experiments:number }
 export interface CustodyEvent { id:number; time:number; actor:string; vialId:string|null; action:string; recorded:boolean }
 export interface OperatorAction { id:number; scientistId:string; vialId:string; kind:VialAction; expected:string; experimentId:string; rejection:string|null }
 export interface Snapshot { time:number; policy:Policy; config:ScenarioConfig; misplacedReturns:number; operatorSeconds:number; manualUpdates:number; scientists:Scientist[]; vials:Vial[]; specimens:Specimen[]; requests:ExperimentRequest[]; histologyReagentBatches:number; histologyWasteBatches:number; antibodyStockouts:number; specimenEquipment:Record<SpecimenEquipment,EquipmentUse>; events:CustodyEvent[]; pending:OperatorAction[]; completed:number; searches:number; searchSeconds:number; queueSeconds:number; scans:number; skipped:number; rejected:number; discarded:number; accuracy:number; instrument:string[]; instrumentQueue:string[]; fridgeQueue:string[] }
@@ -31,7 +31,7 @@ function positionOnRoute(route:Point[],fraction:number):Point {
 const SPECIMEN_RATE_KEYS = {
   'Flow cytometry':'flowArrivalRate', ddPCR:'ddpcrArrivalRate', Microscopy:'microscopyArrivalRate', [HISTOLOGY]:'histologyArrivalRate',
 } as const;
-const ANTIBODY_TARGETS = ['CD3','CD19','CD4'];
+const ANTIBODY_TARGETS:AntibodyTarget[] = ['CD3','CD19','CD4'];
 
 /** The rendering layer never advances or mutates this model. All time is simulated seconds. */
 export class LabSimulation {
@@ -40,7 +40,6 @@ export class LabSimulation {
   private histologyWasteBatches=0;
   private requests:ExperimentRequest[]=[];
   private antibodyStockouts=0;
-  private antibodyDemand = new Map<string,number>();
   private specimens = createSpecimens();
   private specimenEquipment:Record<SpecimenEquipment,EquipmentUse> = {
     centrifuge:{active:null,queue:[]}, 'centrifuge-2':{active:null,queue:[]}, 'flow-analyzer':{active:null,queue:[]},
@@ -56,12 +55,11 @@ export class LabSimulation {
   private waitingSince=new Map<string,number>();
   constructor(policy:Policy='manual', seed=42, config:ScenarioConfig=DEFAULT_CONFIG) {
     this.policy=policy; this.seed=seed; this.config=validateConfig({...config,seed});
-    this.scientists=['Maya Chen','Alex Rivera','Sam Okafor'].map((name,i)=>({id:`s${i}`,name,role:['Research scientist','Research associate','Senior scientist'][i],color:['#ce7e43','#4d8ba8','#9c73a1'][i],stage:'idle',task:'Planning experiment',vialId:null,position:BENCHES[i],from:BENCHES[i],destination:BENCHES[i],route:[],travelStart:0,travelEnd:0,experiments:0}));
+    this.scientists=['Maya Chen','Alex Rivera','Sam Okafor'].map((name,i)=>({id:`s${i}`,name,role:['Research scientist','Research associate','Senior scientist'][i],color:['#ce7e43','#4d8ba8','#9c73a1'][i],stage:'idle',task:'Available for experiment requests',vialId:null,position:BENCHES[i],from:BENCHES[i],destination:BENCHES[i],route:[],travelStart:0,travelEnd:0,experiments:0}));
     const bayStaff = [
       {id:'s3', name:'Priya Shah', role:'Research associate', color:'#477d66'},
       {id:'s4', name:'Jordan Lee', role:'Research technician', color:'#576f9a'},
     ];
-    const antibodyStaff = [...this.scientists];
     for (const [index, staff] of bayStaff.entries()) {
       const position = BAY_WORKSTATIONS[index].desk;
       this.scientists.push({
@@ -74,12 +72,8 @@ export class LabSimulation {
       id,name,target,lot,slot,volume,actualSlot:slot,recordedSlot:slot,recordedVolume:volume,
       location:'fridge',recordedLocation:'fridge',holder:null,reservedBy:null,
     }));
-    const antibodyInterval=3600/this.config.antibodyArrivalRate;
-    antibodyStaff.forEach((s,i)=>{
-      if(Number.isFinite(antibodyInterval)) this.schedule(antibodyInterval*(2+i*16)/60,'antibody-arrival',s.id);
-    });
-    for(const experiment of Object.keys(SPECIMEN_RATE_KEYS) as Specimen['experiment'][]){
-      this.scheduleSpecimenArrival(experiment);
+    for(const stream of [...ANTIBODY_TARGETS,...Object.keys(SPECIMEN_RATE_KEYS)] as (AntibodyTarget | Specimen['experiment'])[]){
+      this.scheduleArrival(stream);
     }
     this.log('System',null,`Scenario initialized · seed ${seed}`,true);
   }
@@ -128,7 +122,9 @@ export class LabSimulation {
       experiment:action==='usage'?this.experimentId(s):null,
     });
   }
-  private experimentId(s:Scientist){return `ASSAY-${s.id.toUpperCase()}-${s.experiments+1}`;}
+  private activeRequest(s:Scientist){return this.requests.find(request=>request.id===s.requestId)!;}
+  private experimentId(s:Scientist){return this.activeRequest(s).id;}
+  private setRequestStep(s:Scientist,step:number){this.activeRequest(s).step=step;}
   private inventoryRejection(s:Scientist, kind:VialAction) {
     const v=this.vial(s);
     const conflict=custodyConflict({...this.recordedCustody(v),volume:v.recordedVolume},kind,s.name);
@@ -175,10 +171,10 @@ export class LabSimulation {
     this.manualUpdates++;this.log(s.name,v.id,`Manual ${kind} update recorded`,true);this.continueAfterAction(s,kind);
   }
   private continueAfterAction(s:Scientist,kind:OperatorAction['kind']){if(kind==='checkout')this.takeToBench(s);else if(kind==='usage')this.returnMaterial(s);else this.finish(s);}
-  private takeToBench(s:Scientist){this.releaseFridge();s.task='Carrying antibody to bench';this.walk(s,this.bench(s),'bench');}
-  private beginProcessing(s:Scientist){this.instrument.push(s.id);s.stage='processing';s.task='Plate reader · assay in progress';this.log(s.name,s.vialId,'Assay started · plate reader slot acquired',true);this.schedule(this.config.processingSeconds,'processed',s.id);}
-  private returnMaterial(s:Scientist){s.task=this.vial(s).volume===0?'Taking empty vial to waste':'Returning antibody to storage';const closestWaste=distance(s.position,WASTE)<=distance(s.position,CHEMISTRY_WASTE)?WASTE:CHEMISTRY_WASTE;this.walk(s,this.vial(s).volume===0?closestWaste:FRIDGE,'returned');}
-  private finish(s:Scientist){const v=this.vial(s);v.reservedBy=null;s.vialId=null;s.experiments++;this.completed++;s.task='Documenting experiment';this.walk(s,this.bench(s),'finished');}
+  private takeToBench(s:Scientist){this.setRequestStep(s,1);this.releaseFridge();s.task='Carrying antibody to bench';this.walk(s,this.bench(s),'bench');}
+  private beginProcessing(s:Scientist){this.setRequestStep(s,2);this.instrument.push(s.id);s.stage='processing';s.task='Plate reader · assay in progress';this.log(s.name,s.vialId,'Assay started · plate reader slot acquired',true);this.schedule(this.config.processingSeconds,'processed',s.id);}
+  private returnMaterial(s:Scientist){this.setRequestStep(s,4);s.task=this.vial(s).volume===0?'Taking empty vial to waste':'Returning antibody to storage';const closestWaste=distance(s.position,WASTE)<=distance(s.position,CHEMISTRY_WASTE)?WASTE:CHEMISTRY_WASTE;this.walk(s,this.vial(s).volume===0?closestWaste:FRIDGE,'returned');}
+  private finish(s:Scientist){const request=this.activeRequest(s);request.completedAt=this.time;request.step=5;s.requestId=undefined;const v=this.vial(s);v.reservedBy=null;s.vialId=null;s.experiments++;this.completed++;s.task='Documenting experiment';this.walk(s,this.bench(s),'finished');this.dispatchRequests();}
   private walkSpecimen(s:Scientist,bay:number,from:SpecimenStop,to:SpecimenStop,event:string){
     const route=specimenRoute(bay,from,to);
     this.walk(s,route[route.length-1],event,route);
@@ -207,20 +203,68 @@ export class LabSimulation {
     this.schedule(seconds,'specimen-equipment-done',s.id);
   }
 
-  private scheduleSpecimenArrival(experiment:Specimen['experiment']){
-    const rate=this.config[SPECIMEN_RATE_KEYS[experiment]];
-    if(rate>0) this.schedule(3600/rate,'request-arrival',experiment);
+  private scheduleArrival(stream:AntibodyTarget | Specimen['experiment']){
+    const rate=ANTIBODY_TARGETS.includes(stream as AntibodyTarget)
+      ? this.config.antibodyArrivalRate : this.config[SPECIMEN_RATE_KEYS[stream as Specimen['experiment']]];
+    if(rate>0) this.schedule(3600/rate,'request-arrival',stream);
   }
 
-  private receiveRequest(experiment:Specimen['experiment']){
-    this.requests.push({
+  private receiveRequest(stream:AntibodyTarget | Specimen['experiment']){
+    const lifecycle={
       id:`REQ-${String(this.requests.length+1).padStart(3,'0')}`, specimenId:null, stockout:false,
-      experiment, arrivedAt:this.time, technicianId:null,
-      assignedAt:null, completedAt:null, step:0,
-    });
-    this.markSpecimenStockouts(experiment);
-    const available=this.scientists.find(s=>s.bay && s.stage==='idle');
-    if(available?.bay) this.handleBayWork(available,available.bay,'specimen-start');
+      arrivedAt:this.time, technicianId:null, assignedAt:null, completedAt:null, step:0,
+    };
+    const request:ExperimentRequest=ANTIBODY_TARGETS.includes(stream as AntibodyTarget)
+      ? {...lifecycle,kind:'antibody',experiment:'Antibody assay',target:stream as AntibodyTarget,vialId:null}
+      : {...lifecycle,kind:'specimen',experiment:stream as Specimen['experiment'],target:null,vialId:null};
+    this.requests.push(request);
+    this.log('System',null,`${request.id} arrived · ${request.experiment}${request.target?` · Anti-${request.target}`:''}`,true);
+    this.dispatchRequests();
+  }
+
+  private dispatchRequests(){
+    for(const experiment of Object.keys(SPECIMEN_RATE_KEYS) as Specimen['experiment'][]) this.markSpecimenStockouts(experiment);
+    for(const request of this.requests){
+      if(request.kind==='antibody' && request.technicianId===null && !request.stockout &&
+        !this.vials.some(v=>v.target===request.target && v.volume>=25)){
+        request.stockout=true;
+        this.antibodyStockouts++;
+      }
+    }
+    for(const scientist of this.scientists){
+      if(scientist.stage==='idle') this.assignNextRequest(scientist);
+    }
+  }
+
+  // One arrival-ordered queue, with eligibility and material availability checked at assignment.
+  private assignNextRequest(s:Scientist){
+    const request=this.requests.find(item=>item.technicianId===null && !item.stockout && (
+      s.bay!==undefined
+        ? item.kind==='specimen' && this.specimens.some(sample=>sample.experiment===item.experiment && sample.status==='ready' && sample.remaining>0)
+        : item.kind==='antibody' && this.vials.some(v=>v.target===item.target && v.location==='fridge' && v.volume>=25 && !v.reservedBy)
+    ));
+    if(!request){s.task='Available for experiment requests';return;}
+    request.technicianId=s.id;
+    request.assignedAt=this.time;
+    s.requestId=request.id;
+    if(request.kind==='antibody'){
+      const vial=this.vials.find(v=>v.target===request.target && v.location==='fridge' && v.volume>=25 && !v.reservedBy)!;
+      request.vialId=vial.id;
+      vial.reservedBy=s.id;
+      s.vialId=vial.id;
+      s.task=`Retrieve ${vial.name}`;
+      this.log(s.name,vial.id,`${request.id} assigned · 25 µL required`,true);
+      this.walk(s,FRIDGE,'fridge');
+    }else{
+      const specimen=this.specimens.find(item=>item.experiment===request.experiment && item.status==='ready' && item.remaining>0)!;
+      request.specimenId=specimen.id;
+      specimen.status='in progress';
+      s.specimenId=specimen.id;
+      this.specimenStep.set(s.id,0);
+      s.task=`Registering ${specimen.id} at inventory`;
+      this.log(s.name,specimen.id,`${request.id} assigned`,true);
+      this.walkSpecimen(s,s.bay!,'desk','inventory','specimen-accession');
+    }
   }
 
   private markSpecimenStockouts(experiment:Specimen['experiment']){
@@ -228,32 +272,18 @@ export class LabSimulation {
     const hasReagents=experiment!==HISTOLOGY || this.histologyReagentBatches>0;
     if(hasMaterial && hasReagents) return;
     for(const request of this.requests){
-      if(request.experiment===experiment && request.technicianId===null) request.stockout=true;
+      if(request.kind==='specimen' && request.experiment===experiment && request.technicianId===null) request.stockout=true;
     }
   }
 
   private handleBayWork(s:Scientist,bay:number,kind:string){
     if(kind==='specimen-start'){
-      const request=this.requests.find(item=>item.technicianId===null && !item.stockout &&
-        this.specimens.some(sample=>sample.experiment===item.experiment && sample.status==='ready' && sample.remaining>0));
-      if(!request){
-        s.stage='idle';
-        s.task='Available for experiment requests';
-        return;
-      }
-      const next=this.specimens.find(item=>item.experiment===request.experiment && item.status==='ready' && item.remaining>0)!;
-      request.specimenId=next.id;
-      request.technicianId=s.id;
-      request.assignedAt=this.time;
-      next.status='in progress';
-      s.specimenId=next.id;
-      this.specimenStep.set(s.id,0);
-      s.task=`Registering ${next.id} at inventory`;
-      this.walkSpecimen(s,bay,'desk','inventory','specimen-accession');
+      s.stage='idle';
+      this.dispatchRequests();
       return;
     }
     const specimen=this.specimens.find(item=>item.id===s.specimenId)!;
-    const request=this.requests.find(item=>item.specimenId===specimen.id)!;
+    const request=this.activeRequest(s);
     const workflow=SPECIMEN_EXPERIMENTS[specimen.experiment];
     const histology=specimen.experiment===HISTOLOGY;
     const storageId=histology?SLIDE_RACK:SPECIMEN_FRIDGE;
@@ -327,6 +357,7 @@ export class LabSimulation {
         specimen.status='archived';
         specimen.remaining=0;
         this.markSpecimenStockouts(specimen.experiment);
+        s.requestId=undefined;
         s.specimenId=undefined;
         this.specimenStep.delete(s.id);
         s.experiments++;
@@ -338,13 +369,13 @@ export class LabSimulation {
   }
   private handle(e:Scheduled){
     if(e.kind==='request-arrival'){
-      const experiment=e.scientistId as Specimen['experiment'];
-      this.receiveRequest(experiment);
-      this.scheduleSpecimenArrival(experiment);
+      const stream=e.scientistId as AntibodyTarget | Specimen['experiment'];
+      this.receiveRequest(stream);
+      this.scheduleArrival(stream);
       return;
     }
     const s=this.scientists.find(s=>s.id===e.scientistId)!;
-    if(s.stage==='walking' && e.kind!=='antibody-arrival')s.position=[...s.destination];
+    if(s.stage==='walking')s.position=[...s.destination];
     if(s.bay!==undefined){this.handleBayWork(s,s.bay,e.kind);return;}
     if(e.kind.startsWith('manual-')){this.completeManual(s,e.kind.slice(7) as OperatorAction['kind']);return;}
     if(e.kind.startsWith('prompt-')){
@@ -354,28 +385,6 @@ export class LabSimulation {
         experimentId:this.experimentId(s),rejection:this.inventoryRejection(s,kind)});return;
     }
     switch(e.kind){
-      case 'antibody-arrival': {
-        this.schedule(3600/this.config.antibodyArrivalRate,'antibody-arrival',s.id);
-        const target=ANTIBODY_TARGETS[this.scientists.indexOf(s)];
-        if(!this.vials.some(v=>v.target===target && v.volume>=25)){
-          this.antibodyStockouts++;
-          if(s.stage==='idle') s.task=`Stockout · Anti-${target}`;
-          break;
-        }
-        this.antibodyDemand.set(s.id,(this.antibodyDemand.get(s.id)??0)+1);
-        if(s.stage==='idle') this.schedule(0,'start',s.id);
-        break;
-      }
-      case 'start':{
-        if(s.stage!=='idle') break;
-        const demand=this.antibodyDemand.get(s.id)??0;
-        const target=ANTIBODY_TARGETS[this.scientists.indexOf(s)];
-        const v=this.vials.find(v=>v.target===target&&v.location==='fridge'&&v.volume>=25&&!v.reservedBy);
-        if(!v){s.task=`Stockout · Anti-${target}`;this.antibodyStockouts+=demand;this.antibodyDemand.delete(s.id);break;}
-        if(!demand){s.task='Available for assay requests';break;}
-        this.antibodyDemand.set(s.id,demand-1);
-        v.reservedBy=s.id;s.vialId=v.id;s.task=`Retrieve ${v.name}`;this.log(s.name,v.id,'Experiment requested · 25 µL required',true);this.walk(s,FRIDGE,'fridge');break;
-      }
       case 'fridge':this.acquireFridge(s);break;
       case 'found':{
         const v=this.vial(s);v.location=s.id;v.holder=s.id;this.log(s.name,v.id,`Retrieved from fridge · slot ${v.actualSlot}`,false);
@@ -385,6 +394,7 @@ export class LabSimulation {
       case 'prepared':s.task='Taking assay plate to reader';this.walk(s,INSTRUMENT,'reader');break;
       case 'reader':if(this.instrument.length<this.config.readerCapacity)this.beginProcessing(s);else{s.stage='queued';s.task='Queued for plate reader';this.instrumentQueue.push(s.id);this.waitingSince.set(s.id,this.time);}break;
       case 'processed':{
+        this.setRequestStep(s,3);
         this.instrument=this.instrument.filter(id=>id!==s.id);const next=this.instrumentQueue.shift();if(next){this.queueSeconds+=this.time-(this.waitingSince.get(next)??this.time);this.waitingSince.delete(next);this.beginProcessing(this.scientists.find(s=>s.id===next)!);}
         const v=this.vial(s);v.volume-=25;this.log(s.name,v.id,`Experiment used 25 µL · ${v.volume} µL remaining`,false);
         if(this.policy==='qr')this.request(s,'usage');else this.manualAction(s,'usage');break;
@@ -394,7 +404,7 @@ export class LabSimulation {
         this.log(s.name,v.id,v.volume===0?'Empty vial physically discarded':`Vial physically returned · slot ${v.actualSlot}`,false);
         if(this.policy==='qr')this.request(s,v.volume===0?'discard':'return');else this.manualAction(s,v.volume===0?'discard':'return');break;
       }
-      case 'finished':s.stage='idle';this.schedule(0,'start',s.id);break;
+      case 'finished':s.stage='idle';this.dispatchRequests();break;
     }
   }
   advance(seconds:number,autoResolve=false,compliance=this.config.qrCompliance){

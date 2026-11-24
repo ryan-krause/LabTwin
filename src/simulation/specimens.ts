@@ -48,11 +48,13 @@ export const SPECIMEN_EQUIPMENT = {
 export type SpecimenEquipment = keyof typeof SPECIMEN_EQUIPMENT;
 export interface EquipmentUse { active: string | null; queue: string[] }
 
-export interface ExperimentRequest {
+export type AntibodyTarget = 'CD3' | 'CD19' | 'CD4';
+export type Workflow = Specimen['experiment'] | 'Antibody assay';
+
+interface RequestLifecycle {
   id:string;
   specimenId:string | null;
   stockout:boolean;
-  experiment:Specimen['experiment'];
   arrivedAt:number;
   assignedAt:number | null;
   completedAt:number | null;
@@ -60,7 +62,13 @@ export interface ExperimentRequest {
   step:number;
 }
 
-export function workflowSteps(experiment:Specimen['experiment']){
+export type ExperimentRequest = RequestLifecycle & (
+  | {kind:'specimen'; experiment:Specimen['experiment']; target:null; vialId:null}
+  | {kind:'antibody'; experiment:'Antibody assay'; target:AntibodyTarget; vialId:string | null}
+);
+
+export function workflowSteps(experiment:Workflow){
+  if(experiment==='Antibody assay') return ANTIBODY_WORKFLOW_STEPS;
   if(experiment===HISTOLOGY) return [
     'Register slides at inventory','Collect slides from chemistry rack','Stage slide batch at chemistry worktop',
     ...SPECIMEN_EXPERIMENTS[experiment].map(id=>SPECIMEN_EQUIPMENT[id].name),'Archive slides in chemistry rack',

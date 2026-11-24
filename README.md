@@ -80,3 +80,10 @@ LabSim represents a small research wet lab with a wet-lab module and separate ce
 
 
 The previous scene was an open equipment display with no defined room entrances. The revised concept uses the laboratory module and corridor relationships in Chapter 1 and the bench/equipment zones and clear aisles in Chapter 2, §2.2. Chapter 21 provided the example of specialist support rooms adjoining team laboratory space. The room sizes and equipment positions are LabSim design choices for operator review. Physical door swings, utilities, airflow, and code compliance are outside the model. [Wiley Chapter 1 excerpt](https://catalogimages.wiley.com/images/db/pdf/9780470505526.excerpt.pdf) · [Wiley Chapter 2](https://onlinelibrary.wiley.com/doi/10.1002/9781118633816.ch2) · [Wiley table of contents](https://www.wiley-vch.de/en/areas-interest/natural-sciences/guidelines-for-laboratory-design-978-0-470-50552-6).
+
+
+## Shared experiment request queue
+
+All workflows enter one arrival-ordered request queue in the simulation. Each antibody target has an arrival stream at the configured per-target rate; flow cytometry, ddPCR, microscopy and H&E each use their configured rate. The first request arrives after one full interval (`3600 / requests per hour` simulated seconds), and subsequent requests use the same interval. A zero rate disables that stream. No experiments are assigned at initialization.
+
+Idle workers take the oldest ready request they are eligible to perform: wet-lab scientists handle antibody assays, while bay staff handle specimen workflows. Antibody targets are no longer tied to particular scientists. Requests wait when staff or material are occupied; exhausted stock is shown as a blocked request. Every workflow appears in **Experiment requests** with its request ID, material, arrival, assignee and current step. The same request ID links antibody custody actions and phone confirmations to the experiment. Completion timestamps and stockout states remain in the queue for the run.
