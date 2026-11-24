@@ -10,7 +10,6 @@
   "observations": [],
   "observationFields": {
     "anonymousOperatorId": "Use an anonymous code",
-    "policy": "manual or qr",
     "searchSeconds": "Arrival at fridge to correct vial located",
     "scanSeconds": "Per QR scan, separate from search",
     "phoneEntrySeconds": "Consumption entry action only",

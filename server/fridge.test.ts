@@ -7,7 +7,7 @@ import {openFridge} from './fridge';
 import {fridgeMode, vialLabelTarget, matchesVial, vialIdFromCode, vialUrl} from '../src/fridge/model';
 
 test('vial lifecycle is atomic, auditable and persistent across restarts', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'labsim-fridge-'));
+  const dir = mkdtempSync(join(tmpdir(), 'labtwin-fridge-'));
   const path = join(dir, 'fridge.sqlite');
   let store = openFridge(path);
   t.after(() => {store.close(); rmSync(dir, {recursive: true, force: true});});
@@ -41,7 +41,7 @@ test('vial lifecycle is atomic, auditable and persistent across restarts', t => 
 });
 
 test('Excel CSV imports quoted values and rolls back a batch on conflict', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'labsim-fridge-'));
+  const dir = mkdtempSync(join(tmpdir(), 'labtwin-fridge-'));
   const store = openFridge(join(dir, 'empty.sqlite'), false);
   t.after(() => {store.close(); rmSync(dir, {recursive: true, force: true});});
   const header = 'id,name,target,lot,slot,volume_ul\r\n';
@@ -61,7 +61,7 @@ test('QR labels resolve a vial ID without redirecting inside the scanner', () =>
 });
 
 test('phone and simulation share custody, and resets invalidate old confirmations', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'labsim-fridge-'));
+  const dir = mkdtempSync(join(tmpdir(), 'labtwin-fridge-'));
   const path = join(dir, 'sim.sqlite');
   const lab = openFridge(path, true, true);
   const phone = openFridge(path, true, true);
@@ -105,7 +105,7 @@ test('phone and simulation share custody, and resets invalidate old confirmation
   assert.equal(pilot.details(vialId).vial.holder, 'Pilot operator');
 });
 
-test('local fridge deep links show LabSim and existing Wi-Fi labels keep their pilot inventory', () => {
+test('local fridge deep links show LabTwin and existing Wi-Fi labels keep their pilot inventory', () => {
   const local = 'http://127.0.0.1:5174/fridge.html?vial=AB-007';
   const wifi = 'http://192.168.86.125:5175/fridge.html?vial=AB-007';
   assert.equal(fridgeMode(new URL(local)), 'simulation');
@@ -116,7 +116,7 @@ test('local fridge deep links show LabSim and existing Wi-Fi labels keep their p
   assert.equal(new URL(vialUrl('AB-007', wifi)).searchParams.get('mode'), 'pilot');
 });
 
-test('labels generated in localhost LabSim use the phone link without changing the inventory', () => {
+test('labels generated in localhost LabTwin use the phone link without changing the inventory', () => {
   const local = 'http://127.0.0.1:5174/fridge.html?mode=simulation&vial=AB-005';
   const wifi = 'http://192.168.86.125:5175';
   const link = wifi + '/fridge.html?mode=simulation&vial=AB-005';

@@ -5,14 +5,13 @@ export {BENCHES,FRIDGE,INSTRUMENT} from './layout';
 export type {Point} from './layout';
 import {DEFAULT_CONFIG,validateConfig,type ScenarioConfig} from './config';
 import {createSpecimens,SPECIMEN_EQUIPMENT,SPECIMEN_EXPERIMENTS,SPECIMEN_FRIDGE,HISTOLOGY,SLIDE_RACK,type ExperimentRequest,type AntibodyTarget,type Specimen,type SpecimenEquipment,type EquipmentUse} from './specimens';
-export type Policy = 'manual' | 'qr';
 
 export type Stage = 'idle'|'walking'|'searching'|'operator'|'preparing'|'queued'|'processing'|'returning';
 export interface Vial { id:string; name:string; target:string; lot:string; slot:string; actualSlot:string; recordedSlot:string; volume:number; recordedVolume:number; location:string; recordedLocation:string; holder:string|null; reservedBy:string|null }
 export interface Scientist { id:string; name:string; role:string; color:string; bay?:number; requestId?:string; specimenId?:string; stage:Stage; task:string; vialId:string|null; position:Point; from:Point; destination:Point; route:Point[]; travelStart:number; travelEnd:number; experiments:number }
 export interface CustodyEvent { id:number; time:number; actor:string; vialId:string|null; action:string; recorded:boolean }
 export interface OperatorAction { id:number; scientistId:string; vialId:string; kind:VialAction; expected:string; experimentId:string; rejection:string|null }
-export interface Snapshot { time:number; policy:Policy; config:ScenarioConfig; misplacedReturns:number; operatorSeconds:number; manualUpdates:number; scientists:Scientist[]; vials:Vial[]; specimens:Specimen[]; requests:ExperimentRequest[]; histologyReagentBatches:number; histologyWasteBatches:number; antibodyStockouts:number; specimenEquipment:Record<SpecimenEquipment,EquipmentUse>; events:CustodyEvent[]; pending:OperatorAction[]; completed:number; searches:number; searchSeconds:number; queueSeconds:number; scans:number; skipped:number; rejected:number; discarded:number; accuracy:number; instrument:string[]; instrumentQueue:string[]; fridgeQueue:string[] }
+export interface Snapshot { time:number; config:ScenarioConfig; misplacedReturns:number; operatorSeconds:number; scientists:Scientist[]; vials:Vial[]; specimens:Specimen[]; requests:ExperimentRequest[]; histologyReagentBatches:number; histologyWasteBatches:number; antibodyStockouts:number; specimenEquipment:Record<SpecimenEquipment,EquipmentUse>; events:CustodyEvent[]; pending:OperatorAction[]; completed:number; searches:number; searchSeconds:number; queueSeconds:number; scans:number; skipped:number; rejected:number; discarded:number; accuracy:number; instrument:string[]; instrumentQueue:string[]; fridgeQueue:string[] }
 interface Scheduled { time:number; order:number; kind:string; scientistId:string }
 function positionOnRoute(route:Point[],fraction:number):Point {
   const lengths=route.slice(1).map((end,i)=>distance(route[i],end));
@@ -35,7 +34,7 @@ const ANTIBODY_TARGETS:AntibodyTarget[] = ['CD3','CD19','CD4'];
 
 /** The rendering layer never advances or mutates this model. All time is simulated seconds. */
 export class LabSimulation {
-  time=0; policy:Policy; scientists:Scientist[]; vials:Vial[]; events:CustodyEvent[]=[]; pending:OperatorAction[]=[];
+  time=0; scientists:Scientist[]; vials:Vial[]; events:CustodyEvent[]=[]; pending:OperatorAction[]=[];
   private histologyReagentBatches=2;
   private histologyWasteBatches=0;
   private requests:ExperimentRequest[]=[];
@@ -51,10 +50,10 @@ export class LabSimulation {
   readonly inventoryUpdates:SimulationInventoryUpdate[]=[];
   completed=0; searches=0; searchSeconds=0; queueSeconds=0; scans=0; rejected=0; skipped=0; discarded=0;
   instrument:string[]=[]; instrumentQueue:string[]=[]; fridgeQueue:string[]=[];
-  private fridge:string|null=null; private agenda:Scheduled[]=[]; private order=0; private sequence=0; private seed:number; readonly config:ScenarioConfig; misplacedReturns=0; operatorSeconds=0; manualUpdates=0;
+  private fridge:string|null=null; private agenda:Scheduled[]=[]; private order=0; private sequence=0; private seed:number; readonly config:ScenarioConfig; misplacedReturns=0; operatorSeconds=0;
   private waitingSince=new Map<string,number>();
-  constructor(policy:Policy='manual', seed=42, config:ScenarioConfig=DEFAULT_CONFIG) {
-    this.policy=policy; this.seed=seed; this.config=validateConfig({...config,seed});
+  constructor(seed=42, config:ScenarioConfig=DEFAULT_CONFIG) {
+    this.seed=seed; this.config=validateConfig({...config,seed});
     this.scientists=['Maya Chen','Alex Rivera','Sam Okafor'].map((name,i)=>({id:`s${i}`,name,role:['Research scientist','Research associate','Senior scientist'][i],color:['#ce7e43','#4d8ba8','#9c73a1'][i],stage:'idle',task:'Available for experiment requests',vialId:null,position:BENCHES[i],from:BENCHES[i],destination:BENCHES[i],route:[],travelStart:0,travelEnd:0,experiments:0}));
     const bayStaff = [
       {id:'s3', name:'Priya Shah', role:'Research associate', color:'#477d66'},
@@ -77,7 +76,7 @@ export class LabSimulation {
     }
     this.log('System',null,`Scenario initialized · seed ${seed}`,true);
   }
-  // Keyed draws pair the same scientist/task across policies, independent of event ordering.
+  // Keyed draws keep scientist/task randomness independent of event ordering.
   private draw(key:string){let h=this.seed>>>0;for(let i=0;i<key.length;i++)h=Math.imul(h^key.charCodeAt(i),16777619)>>>0;h=Math.imul(h^(h>>>16),2246822507)>>>0;return ((h^(h>>>13))>>>0)/4294967296;}
   private taskDraw(s:Scientist,kind:string){return this.draw(`${s.id}:${s.experiments}:${kind}`);}
   private schedule(delay:number,kind:string,scientistId:string){this.agenda.push({time:this.time+delay,order:++this.order,kind,scientistId});this.agenda.sort((a,b)=>a.time-b.time||a.order-b.order);}
@@ -101,7 +100,7 @@ export class LabSimulation {
     if(this.fridge){s.stage='queued';s.task='Waiting for fridge access';this.fridgeQueue.push(s.id);s.position=[FRIDGE[0],FRIDGE[1]+this.fridgeQueue.length*.65];this.waitingSince.set(s.id,this.time);return;}
     s.position=[...FRIDGE];
     this.fridge=s.id;s.stage='searching';s.task=`Finding ${this.vial(s).name} · ${this.vial(s).recordedSlot}`;this.searches++;
-    const c=this.config;const [min,max]=this.policy==='qr'?[c.qrSearchMin,c.qrSearchMax]:[c.manualSearchMin,c.manualSearchMax];const duration=min+this.taskDraw(s,'search')*(max-min)+(this.vial(s).actualSlot!==this.vial(s).recordedSlot?c.misplacedSearchSeconds:0);this.searchSeconds+=duration;this.schedule(duration,'found',s.id);
+    const c=this.config;const [min,max]=[c.qrSearchMin,c.qrSearchMax];const duration=min+this.taskDraw(s,'search')*(max-min)+(this.vial(s).actualSlot!==this.vial(s).recordedSlot?c.misplacedSearchSeconds:0);this.searchSeconds+=duration;this.schedule(duration,'found',s.id);
   }
   private releaseFridge(){this.fridge=null;const id=this.fridgeQueue.shift();if(id){this.queueSeconds+=this.time-(this.waitingSince.get(id)??this.time);this.waitingSince.delete(id);this.acquireFridge(this.scientists.find(s=>s.id===id)!);}}
   private request(s:Scientist,kind:OperatorAction['kind']){
@@ -160,15 +159,6 @@ export class LabSimulation {
       this.log(s.name,v.id,`Fridge app · ${action.kind} recorded`,true);
     }
     this.continueAfterAction(s,action.kind);
-  }
-  private manualAction(s:Scientist,kind:OperatorAction['kind']){
-    if(this.taskDraw(s,`manual-${kind}`)<this.config.manualUpdateProbability){s.stage='operator';s.task='Updating inventory manually';this.operatorSeconds+=this.config.manualEntrySeconds;this.schedule(this.config.manualEntrySeconds,`manual-${kind}`,s.id);}
-    else this.continueAfterAction(s,kind);
-  }
-  private completeManual(s:Scientist,kind:OperatorAction['kind']){
-    const v=this.vial(s);const previousVolume=v.recordedVolume;if(kind!=='usage')v.recordedLocation=v.location;if(kind!=='checkout')v.recordedVolume=v.volume;if(kind==='return')v.recordedSlot=v.actualSlot;
-    this.recordInventory(s,kind,previousVolume);
-    this.manualUpdates++;this.log(s.name,v.id,`Manual ${kind} update recorded`,true);this.continueAfterAction(s,kind);
   }
   private continueAfterAction(s:Scientist,kind:OperatorAction['kind']){if(kind==='checkout')this.takeToBench(s);else if(kind==='usage')this.returnMaterial(s);else this.finish(s);}
   private takeToBench(s:Scientist){this.setRequestStep(s,1);this.releaseFridge();s.task='Carrying antibody to bench';this.walk(s,this.bench(s),'bench');}
@@ -377,7 +367,6 @@ export class LabSimulation {
     const s=this.scientists.find(s=>s.id===e.scientistId)!;
     if(s.stage==='walking')s.position=[...s.destination];
     if(s.bay!==undefined){this.handleBayWork(s,s.bay,e.kind);return;}
-    if(e.kind.startsWith('manual-')){this.completeManual(s,e.kind.slice(7) as OperatorAction['kind']);return;}
     if(e.kind.startsWith('prompt-')){
       const kind=e.kind.slice(7) as OperatorAction['kind'];
       s.task=`Awaiting ${kind==='usage'?'phone app update':`${kind} scan`}`;
@@ -388,7 +377,7 @@ export class LabSimulation {
       case 'fridge':this.acquireFridge(s);break;
       case 'found':{
         const v=this.vial(s);v.location=s.id;v.holder=s.id;this.log(s.name,v.id,`Retrieved from fridge · slot ${v.actualSlot}`,false);
-        if(this.policy==='qr')this.request(s,'checkout');else this.manualAction(s,'checkout');break;
+        this.request(s,'checkout');break;
       }
       case 'bench':s.stage='preparing';s.task='Preparing assay at bench';this.schedule(this.config.preparationSeconds,'prepared',s.id);break;
       case 'prepared':s.task='Taking assay plate to reader';this.walk(s,INSTRUMENT,'reader');break;
@@ -397,12 +386,12 @@ export class LabSimulation {
         this.setRequestStep(s,3);
         this.instrument=this.instrument.filter(id=>id!==s.id);const next=this.instrumentQueue.shift();if(next){this.queueSeconds+=this.time-(this.waitingSince.get(next)??this.time);this.waitingSince.delete(next);this.beginProcessing(this.scientists.find(s=>s.id===next)!);}
         const v=this.vial(s);v.volume-=25;this.log(s.name,v.id,`Experiment used 25 µL · ${v.volume} µL remaining`,false);
-        if(this.policy==='qr')this.request(s,'usage');else this.manualAction(s,'usage');break;
+        this.request(s,'usage');break;
       }
       case 'returned':{
         const v=this.vial(s);if(v.volume>0){const occupied=new Set(this.vials.filter(other=>other.id!==v.id&&other.location==='fridge').map(other=>other.actualSlot));const wrong=this.taskDraw(s,'return')<this.config.misplacedReturnProbability;const alternatives=['A1','A2','A3','B1','B2','B3','C1','C2','C3','D1','D2','D3'].filter(slot=>slot!==v.slot&&!occupied.has(slot));v.actualSlot=wrong||occupied.has(v.slot)?alternatives[0]:v.slot;if(v.actualSlot!==v.slot)this.misplacedReturns++;}v.location=v.volume===0?'discarded':'fridge';v.holder=null;if(v.volume===0)this.discarded++;
         this.log(s.name,v.id,v.volume===0?'Empty vial physically discarded':`Vial physically returned · slot ${v.actualSlot}`,false);
-        if(this.policy==='qr')this.request(s,v.volume===0?'discard':'return');else this.manualAction(s,v.volume===0?'discard':'return');break;
+        this.request(s,v.volume===0?'discard':'return');break;
       }
       case 'finished':s.stage='idle';this.dispatchRequests();break;
     }
@@ -417,7 +406,6 @@ export class LabSimulation {
   snapshot():Snapshot{
     const accuracy=this.vials.filter(v=>v.location===v.recordedLocation&&v.volume===v.recordedVolume&&(v.location!=='fridge'||v.actualSlot===v.recordedSlot)).length/this.vials.length;
     const scientists=this.scientists.map(s=>{let position:Point=[...s.position];if(s.stage==='walking'){const t=Math.min(1,Math.max(0,(this.time-s.travelStart)/(s.travelEnd-s.travelStart)));position=s.route.length>1?positionOnRoute(s.route,t):position;}return {...s,position};});
-    return structuredClone({time:this.time,policy:this.policy,config:this.config,misplacedReturns:this.misplacedReturns,operatorSeconds:this.operatorSeconds,manualUpdates:this.manualUpdates,scientists,vials:this.vials,specimens:this.specimens,requests:this.requests,histologyReagentBatches:this.histologyReagentBatches,histologyWasteBatches:this.histologyWasteBatches,antibodyStockouts:this.antibodyStockouts,specimenEquipment:this.specimenEquipment,events:this.events,pending:this.pending,completed:this.completed,searches:this.searches,searchSeconds:this.searchSeconds,queueSeconds:this.queueSeconds,scans:this.scans,skipped:this.skipped,rejected:this.rejected,discarded:this.discarded,accuracy,instrument:this.instrument,instrumentQueue:this.instrumentQueue,fridgeQueue:this.fridgeQueue});
+    return structuredClone({time:this.time,config:this.config,misplacedReturns:this.misplacedReturns,operatorSeconds:this.operatorSeconds,scientists,vials:this.vials,specimens:this.specimens,requests:this.requests,histologyReagentBatches:this.histologyReagentBatches,histologyWasteBatches:this.histologyWasteBatches,antibodyStockouts:this.antibodyStockouts,specimenEquipment:this.specimenEquipment,events:this.events,pending:this.pending,completed:this.completed,searches:this.searches,searchSeconds:this.searchSeconds,queueSeconds:this.queueSeconds,scans:this.scans,skipped:this.skipped,rejected:this.rejected,discarded:this.discarded,accuracy,instrument:this.instrument,instrumentQueue:this.instrumentQueue,fridgeQueue:this.fridgeQueue});
   }
 }
-export function comparePolicies(seed=42,config:ScenarioConfig=DEFAULT_CONFIG){return (['manual','qr'] as Policy[]).map(policy=>{const sim=new LabSimulation(policy,seed,config);sim.advance(config.durationMinutes*60,true);return sim.snapshot();});}

@@ -1,21 +1,20 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {LabSimulation,comparePolicies,FRIDGE,INSTRUMENT} from './engine';
+import {LabSimulation,FRIDGE,INSTRUMENT} from './engine';
 import {DEFAULT_CONFIG,validateConfig} from './config';
 import {reserveDeparture,STAFF_CLEARANCE} from './traffic';
-import {runExperiment,estimate} from './experiment';
 import {aisleRoute,BAY_WORKSTATIONS,SPECIMEN_STATIONS,specimenRoute,BENCHES,OPEN_LAB_AISLE_Z,floorPlan,WASTE,CHEMISTRY_WASTE} from './layout';
 
 test('same configuration reproduces the same complete event history',()=>{
-  const a=new LabSimulation('qr',42),b=new LabSimulation('qr',42);
+  const a=new LabSimulation(42),b=new LabSimulation(42);
   a.advance(1800,true);b.advance(1800,true);assert.deepEqual(a.snapshot(),b.snapshot());
 });
 test('small interactive advances and one batch advance agree',()=>{
-  const a=new LabSimulation('manual',42),b=new LabSimulation('manual',42);
+  const a=new LabSimulation(42),b=new LabSimulation(42);
   a.advance(1000);for(let i=0;i<1000;i++)b.advance(1);assert.deepEqual(a.snapshot(),b.snapshot());
 });
 test('material is conserved, custody stays consistent and reader capacity is respected',()=>{
-  const sim=new LabSimulation('qr',42);const initial=sim.vials.reduce((sum,v)=>sum+v.volume,0);
+  const sim=new LabSimulation(42);const initial=sim.vials.reduce((sum,v)=>sum+v.volume,0);
   for(let t=0;t<7200&&sim.completed<27;t++){
     sim.advance(1,true);const s=sim.snapshot();assert.ok(s.instrument.length<=2);assert.equal(new Set(s.instrument).size,s.instrument.length);
     for(const v of s.vials){assert.ok(v.volume>=0);if(v.holder)assert.equal(v.location,v.holder);if(v.location==='discarded')assert.equal(v.volume,0);}
@@ -25,32 +24,27 @@ test('material is conserved, custody stays consistent and reader capacity is res
   assert.equal(sim.completed,27);assert.equal(sim.discarded,9);assert.equal(sim.snapshot().accuracy,1);
 });
 test('QR checkout waits for the operator and skipping leaves an incorrect record',()=>{
-  const sim=new LabSimulation('qr');sim.advance(100);
+  const sim=new LabSimulation();sim.advance(100);
   assert.ok(sim.pending.length>0);const action=sim.pending[0];assert.equal(action.kind,'checkout');
   const vial=sim.vials.find(v=>v.id===action.vialId)!;assert.notEqual(vial.location,vial.recordedLocation);
   sim.resolve(action.id,false);assert.equal(sim.skipped,1);assert.equal(vial.recordedLocation,'fridge');
 });
-test('manual moves do not silently update inventory; QR confirmations reconcile it',()=>{
-  const [manual,qr]=comparePolicies();assert.ok(manual.completed>0);assert.ok(qr.completed>0);assert.ok(manual.accuracy<qr.accuracy);assert.ok(qr.scans>0);
-  // A fixed comparison horizon can fall between a physical move and its scan.
-  const settled=new LabSimulation('qr',42);settled.advance(7200,true);assert.equal(settled.snapshot().accuracy,1);
-  assert.ok(settled.snapshot().antibodyStockouts>0);
-});
+
 test('enabling automation resolves already waiting operator prompts',()=>{
-  const sim=new LabSimulation('qr');sim.advance(100);assert.ok(sim.pending.length>0);
+  const sim=new LabSimulation();sim.advance(100);assert.ok(sim.pending.length>0);
   sim.advance(500,true);assert.equal(sim.pending.length,0);assert.ok(sim.completed>0);
 });
 test('invalid calibration inputs fail before a scenario starts',()=>{
-  for(const patch of [{readerCapacity:0},{scanSeconds:NaN},{qrCompliance:1.1},{manualSearchMin:80,manualSearchMax:20},{replications:2},{processingSeconds:0}])assert.throws(()=>validateConfig({...DEFAULT_CONFIG,...patch}));
+  for(const patch of [{readerCapacity:0},{scanSeconds:NaN},{qrCompliance:1.1},{qrSearchMin:80,qrSearchMax:20},{processingSeconds:0}])assert.throws(()=>validateConfig({...DEFAULT_CONFIG,...patch}));
 });
 test('missed steps preserve incorrect inventory and completion rate endpoints are honored',()=>{
-  const missed=new LabSimulation('qr',42,{...DEFAULT_CONFIG,qrCompliance:0});missed.advance(7200,true);
+  const missed=new LabSimulation(42,{...DEFAULT_CONFIG,qrCompliance:0});missed.advance(7200,true);
   assert.equal(missed.scans,0);assert.equal(missed.skipped,81);assert.equal(missed.snapshot().accuracy,0);
-  const recorded=new LabSimulation('manual',42,{...DEFAULT_CONFIG,manualUpdateProbability:1});recorded.advance(7200,true);
-  assert.equal(recorded.manualUpdates,81);assert.equal(recorded.snapshot().accuracy,1);assert.equal(recorded.operatorSeconds,81*DEFAULT_CONFIG.manualEntrySeconds);
+  const recorded=new LabSimulation(42,{...DEFAULT_CONFIG,qrCompliance:1});recorded.advance(7200,true);
+  assert.equal(recorded.scans,81);assert.equal(recorded.snapshot().accuracy,1);assert.equal(recorded.operatorSeconds,27*(2*DEFAULT_CONFIG.scanSeconds+DEFAULT_CONFIG.appSeconds));
 });
 test('misplaced returns keep physical slots unique and scans record actual slots',()=>{
-  const config={...DEFAULT_CONFIG,misplacedReturnProbability:1,qrCompliance:1};const sim=new LabSimulation('qr',42,config);let sawMisplacement=false;
+  const config={...DEFAULT_CONFIG,misplacedReturnProbability:1,qrCompliance:1};const sim=new LabSimulation(42,config);let sawMisplacement=false;
   for(let i=0;i<1800;i++){
     sim.advance(1,true);const stored=sim.vials.filter(v=>v.location==='fridge');assert.equal(new Set(stored.map(v=>v.actualSlot)).size,stored.length);
     for(const v of stored)if(v.actualSlot!==v.slot){sawMisplacement=true;const awaiting=sim.scientists.some(s=>s.vialId===v.id);if(!awaiting)assert.equal(v.recordedSlot,v.actualSlot);}
@@ -58,20 +52,14 @@ test('misplaced returns keep physical slots unique and scans record actual slots
   assert.ok(sawMisplacement);assert.ok(sim.misplacedReturns>0);
 });
 test('changing reader capacity is honored and long processing creates contention',()=>{
-  const sim=new LabSimulation('qr',42,{...DEFAULT_CONFIG,readerCapacity:1,processingSeconds:500});let sawQueue=false;
+  const sim=new LabSimulation(42,{...DEFAULT_CONFIG,readerCapacity:1,processingSeconds:500});let sawQueue=false;
   for(let i=0;i<1200;i++){sim.advance(1,true);assert.ok(sim.instrument.length<=1);if(sim.instrumentQueue.length)sawQueue=true;}assert.ok(sawQueue);
 });
 test('automatic QR advances remain independent of interactive chunk size with missed steps',()=>{
-  const config={...DEFAULT_CONFIG,qrCompliance:.6};const a=new LabSimulation('qr',5,config),b=new LabSimulation('qr',5,config);a.advance(1800,true);for(let i=0;i<1800;i++)b.advance(1,true);assert.deepEqual(a.snapshot(),b.snapshot());
+  const config={...DEFAULT_CONFIG,qrCompliance:.6};const a=new LabSimulation(5,config),b=new LabSimulation(5,config);a.advance(1800,true);for(let i=0;i<1800;i++)b.advance(1,true);assert.deepEqual(a.snapshot(),b.snapshot());
 });
-test('identical policies have zero paired difference even when task ordering changes',()=>{
-  const result=runExperiment({...DEFAULT_CONFIG,replications:5,manualSearchMin:5,manualSearchMax:10,manualUpdateProbability:1,manualEntrySeconds:8,misplacedReturnProbability:0});
-  for(const row of result.rows)for(const key of ['completed','accuracy','searchSeconds','operatorSeconds'] as const)assert.equal(row.manual[key],row.qr[key]);
-  assert.equal(result.difference.completed.mean,0);assert.equal(result.difference.completed.low,0);assert.equal(result.difference.completed.high,0);
-});
-test('repeated experiments reproduce raw runs, and interval calculation covers a known sample',()=>{
-  const config={...DEFAULT_CONFIG,replications:5};assert.deepEqual(runExperiment(config),runExperiment(config));const e=estimate([1,2,3,4,5]);assert.equal(e.mean,3);assert.ok(Math.abs(e.low-1.03707)<.001);assert.ok(Math.abs(e.high-4.96293)<.001);
-});
+
+
 
 test('operators start at the open lab islands and use its aisle to reach the fridge',()=>{
   const sim = new LabSimulation();
@@ -99,7 +87,7 @@ test('approved workflow routes clear equipment and walls with operator clearance
 });
 
 test('bay staff share equipment and return distinct specimens to their rack slots',()=>{
-  const sim = new LabSimulation('qr');
+  const sim = new LabSimulation();
   const initial = sim.snapshot();
   assert.deepEqual(initial.scientists.filter(s=>s.bay).map(s=>s.position), BAY_WORKSTATIONS.map(b=>b.desk));
   let observedParallelUse=false;
@@ -136,7 +124,7 @@ test('specimen routes clear furnishings and partitions',()=>{
 });
 
 test('configured arrivals dispatch eligible requests FIFO and stop at specimen stockout',()=>{
-  const sim=new LabSimulation('manual',42,{
+  const sim=new LabSimulation(42,{
     ...DEFAULT_CONFIG,antibodyArrivalRate:0,flowArrivalRate:60,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:0,
   });
   sim.advance(59,true);
@@ -159,7 +147,7 @@ test('zero arrival rates prevent work and older assumptions get default rates',(
   const old={...DEFAULT_CONFIG} as Partial<typeof DEFAULT_CONFIG>;
   delete old.flowArrivalRate;
   assert.equal(validateConfig(old).flowArrivalRate,DEFAULT_CONFIG.flowArrivalRate);
-  const sim=new LabSimulation('manual',42,{
+  const sim=new LabSimulation(42,{
     ...DEFAULT_CONFIG,antibodyArrivalRate:0,flowArrivalRate:0,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:0,
   });
   sim.advance(7200,true);
@@ -172,7 +160,7 @@ test('walking reservations prevent simultaneous staff paths from crossing',()=>{
   const westbound={route:[[3,0],[-3,0]] as [number,number][],travelStart:0,travelEnd:12};
   assert.ok(reserveDeparture(0,[[-3,0],[3,0]],12,[westbound])>0);
   assert.equal(reserveDeparture(0,[[-3,2],[3,2]],12,[westbound]),0);
-  const sim=new LabSimulation('qr');
+  const sim=new LabSimulation();
   let sawYield=false;
   for(let i=0;i<1200;i++){
     sim.advance(1,true);
@@ -190,7 +178,7 @@ test('walking reservations prevent simultaneous staff paths from crossing',()=>{
 });
 
 test('H&E uses chemistry, external scanning and digital review, then stocks out',()=>{
-  const sim=new LabSimulation('manual',42,{
+  const sim=new LabSimulation(42,{
     ...DEFAULT_CONFIG,antibodyArrivalRate:0,flowArrivalRate:0,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:120,
   });
   sim.advance(3000,true);
@@ -211,7 +199,7 @@ test('H&E uses chemistry, external scanning and digital review, then stocks out'
 });
 
 test('QR rehearsal rejects downstream updates after a skipped checkout', ()=>{
-  const sim=new LabSimulation('qr');
+  const sim=new LabSimulation();
   sim.advance(100);
   const checkout=sim.pending[0];
   sim.resolve(checkout.id,false);
@@ -225,7 +213,7 @@ test('QR rehearsal rejects downstream updates after a skipped checkout', ()=>{
 
 
 test('all workflows wait for their first arrival and share visible request records',()=>{
-  const sim=new LabSimulation('qr',42,{
+  const sim=new LabSimulation(42,{
     ...DEFAULT_CONFIG,antibodyArrivalRate:60,flowArrivalRate:60,ddpcrArrivalRate:60,microscopyArrivalRate:60,histologyArrivalRate:60,
   });
   sim.advance(59);
@@ -251,7 +239,7 @@ test('all workflows wait for their first arrival and share visible request recor
 });
 
 test('busy staff take the oldest ready request from the shared queue',()=>{
-  const sim=new LabSimulation('manual',42,{
+  const sim=new LabSimulation(42,{
     ...DEFAULT_CONFIG,antibodyArrivalRate:120,flowArrivalRate:120,ddpcrArrivalRate:120,microscopyArrivalRate:0,histologyArrivalRate:0,
   });
   for(let t=0;t<1800;t++){
@@ -269,7 +257,7 @@ test('busy staff take the oldest ready request from the shared queue',()=>{
 });
 
 test('request lifecycle tracks work, completion, custody IDs and stockouts without phantom assignments',()=>{
-  const sim=new LabSimulation('qr');
+  const sim=new LabSimulation();
   for(let t=0;t<3600;t++){
     sim.advance(1,true);
     const snapshot=sim.snapshot();
@@ -302,4 +290,17 @@ test('request lifecycle tracks work, completion, custody IDs and stockouts witho
   assert.equal(antibodies.filter(r=>r.stockout).length,result.antibodyStockouts);
   assert.ok(result.antibodyStockouts>0);
   assert.ok(result.requests.filter(r=>r.kind==='specimen' && r.completedAt!==null).length>0);
+});
+
+
+test('legacy baseline settings are discarded when loading saved assumptions',()=>{
+  const config=validateConfig({...DEFAULT_CONFIG,manualSearchMin:20,manualSearchMax:75,manualUpdateProbability:1,manualEntrySeconds:12,durationMinutes:30,replications:20});
+  assert.ok(!Object.keys(config).some(key=>key.startsWith('manual')));
+  assert.ok(!('replications' in config));
+  const sim=new LabSimulation(config.seed,config);
+  sim.advance(100);
+  assert.ok(sim.pending.some(action=>action.kind==='checkout'));
+  sim.advance(7200,true);
+  assert.equal(sim.completed,27);
+  assert.equal(sim.snapshot().accuracy,1);
 });

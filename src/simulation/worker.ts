@@ -1,13 +1,11 @@
 import type {SimulationInventoryPrompt} from '../fridge/model';
-import {LabSimulation, type Policy} from './engine';
-import {runExperiment} from './experiment';
+import {LabSimulation} from './engine';
 import type {ScenarioConfig} from './config';
 
 type Command =
-  | {type: 'reset'; policy: Policy; config: ScenarioConfig; inventoryUrl: string}
+  | {type: 'reset'; config: ScenarioConfig; inventoryUrl: string}
   | {type: 'advance'; seconds: number; autoResolve: boolean}
   | {type: 'resolve'; id: number; performed: boolean}
-  | {type: 'compare'; config: ScenarioConfig}
   | {type: 'poll'};
 
 let sim = new LabSimulation();
@@ -30,10 +28,10 @@ async function inventory<T>(endpoint: string, payload: object): Promise<T | null
   if (endpoint === 'reset' && [404, 405].includes(response.status)) return null;
   if (!response.headers.get('content-type')?.includes('application/json')) {
     if (endpoint === 'reset' && response.ok) return null;
-    throw new Error('LabSim inventory API unavailable.');
+    throw new Error('LabTwin inventory API unavailable.');
   }
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? 'LabSim inventory sync failed.');
+  if (!response.ok) throw new Error(data.error ?? 'LabTwin inventory sync failed.');
   return data;
 }
 
@@ -58,7 +56,7 @@ async function syncInventory(poll = false) {
   const result = await inventory<{cursor: number; submitted: number[]}>('sync', {
     runId, start: cursor, updates: sim.inventoryUpdates.slice(cursor), prompts,
   });
-  if (!result) throw new Error('LabSim inventory response was empty.');
+  if (!result) throw new Error('LabTwin inventory response was empty.');
   cursor = result.cursor;
   lastPrompts = signature;
   for (const id of result.submitted) sim.resolve(id, true);
@@ -72,7 +70,7 @@ async function syncInventory(poll = false) {
 async function handle(command: Command) {
   if (command.type === 'reset') {
     initialized = false;
-    const next = new LabSimulation(command.policy, command.config.seed, command.config);
+    const next = new LabSimulation(command.config.seed, command.config);
     inventoryUrl = command.inventoryUrl;
     const result = await inventory<{runId: string}>('reset', {});
     runId = result?.runId ?? null;
@@ -81,10 +79,6 @@ async function handle(command: Command) {
     lastPrompts = '[]';
     initialized = true;
     publish(true);
-    return;
-  }
-  if (command.type === 'compare') {
-    self.postMessage({type: 'comparison', results: runExperiment(command.config)});
     return;
   }
   if (!initialized) return;

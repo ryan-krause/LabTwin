@@ -12,10 +12,10 @@ body { margin: 0; }
 a { color: var(--fr-accent); }
 .fr-header { background: #143b36; color: white; }
 .fr-header-inner { max-width: 1180px; padding: 13px 32px; margin: auto; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.fr-brand, .fr-labsim { display: inline-flex; align-items: center; gap: 9px; color: inherit; text-decoration: none; }
+.fr-brand, .fr-labtwin { display: inline-flex; align-items: center; gap: 9px; color: inherit; text-decoration: none; }
 .fr-brand { font-weight: 700; font-size: 1.125rem; }
 .fr-brand > span { width: 38px; height: 38px; border-radius: 10px; background: #25534b; display: grid; place-items: center; }
-.fr-labsim { min-height: 44px; font-size: .9rem; }
+.fr-labtwin { min-height: 44px; font-size: .9rem; }
 .fr-main { max-width: 1180px; padding: 38px 32px; margin: auto; display: grid; gap: 28px; align-items: start; }
 .fr-has-detail { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); }
 .fr-title, .fr-toolbar, .fr-vial-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

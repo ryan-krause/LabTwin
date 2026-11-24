@@ -25,7 +25,7 @@ async function api<T>(path: string, payload?: object): Promise<T> {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
   } : undefined);
   if (!response.headers.get('content-type')?.includes('application/json')) {
-    throw new Error('Inventory API unavailable. Open the app from the local LabSim server.');
+    throw new Error('Inventory API unavailable. Open the app from the local LabTwin server.');
   }
   const data = await response.json();
   if (!response.ok) throw new ApiError(data.error, response.status);
@@ -205,13 +205,13 @@ function Fridge() {
     <header className="fr-header">
       <div className="fr-header-inner">
         <a href={fridgePath} className="fr-brand"><span><Refrigerator size={22}/></span>Antibody Fridge</a>
-        <a href={simulation ? pilotPath : simulationPath} className="fr-labsim"><FlaskConical size={16}/>{simulation ? 'Pilot inventory' : 'LabSim inventory'}</a>
+        <a href={simulation ? pilotPath : simulationPath} className="fr-labtwin"><FlaskConical size={16}/>{simulation ? 'Pilot inventory' : 'LabTwin inventory'}</a>
       </div>
     </header>
     <main className={`fr-main ${selected ? 'fr-has-detail' : ''}`}>
       <section className="fr-inventory" aria-label="Antibody inventory">
         <div className="fr-title">
-          <div><p className="fr-location"><LocateFixed size={15}/>{FRIDGE_ID} · Open wet lab</p><h1>{simulation ? 'LabSim inventory' : 'Vial inventory'}</h1></div>
+          <div><p className="fr-location"><LocateFixed size={15}/>{FRIDGE_ID} · Open wet lab</p><h1>{simulation ? 'LabTwin inventory' : 'Vial inventory'}</h1></div>
           <button className="fr-primary" onClick={() => {setScan(!scan); setScanError('');}} aria-expanded={scan}><QrCode size={19}/>Scan vial</button>
         </div>
         {scan && <section className="fr-card fr-scan-card" aria-label="Scan vial">
@@ -222,12 +222,12 @@ function Fridge() {
           </form>
           {scanError && <p className="fr-error" role="alert">{scanError}</p>}
         </section>}
-        {simulation && <section className="fr-card fr-sim-tasks" aria-label="LabSim tasks">
+        {simulation && <section className="fr-card fr-sim-tasks" aria-label="LabTwin tasks">
           <strong>Pending QR tasks</strong>
           {tasks.map(task => <button key={task.id} onClick={() => open(task.vialId)}>
             {actionLabels[task.action]} · {task.vialId} · {task.actor}
           </button>)}
-          {tasks.length === 0 && <span>{run?.runId ? 'No pending tasks' : 'Start a run in LabSim to see its tasks here.'}</span>}
+          {tasks.length === 0 && <span>{run?.runId ? 'No pending tasks' : 'Start a run in LabTwin to see its tasks here.'}</span>}
         </section>}
         <label className="fr-search"><Search size={20}/><input aria-label="Search antibody inventory" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search antibody, target, lot or vial ID"/></label>
         <div className="fr-toolbar">
@@ -274,11 +274,11 @@ function Fridge() {
             <div><span>Remaining</span><strong>{quantity(vial.volume)}</strong></div>
             <div><span>{vial.status === 'stored' ? 'Location' : 'Custody'}</span><strong>{vial.status === 'stored' ? `${FRIDGE_ID} · ${rackLabel(vial.slot)}` : vial.holder ?? 'Discarded'}</strong></div>
           </div>
-          {pendingTask && <section className="fr-vial-actions" aria-label="LabSim task">
+          {pendingTask && <section className="fr-vial-actions" aria-label="LabTwin task">
             <strong>{actionLabels[pendingTask.action]} · {pendingTask.actor}</strong>
             {pendingTask.action === 'usage' && <span>{pendingTask.experiment} · 25 µL</span>}
             {pendingTask.action === 'return' && <span>Vial placed in slot {pendingTask.slot}.</span>}
-            {run?.submitted.includes(pendingTask.id) ? <p className="fr-feedback" role="status">Waiting for LabSim to record the action…</p> :
+            {run?.submitted.includes(pendingTask.id) ? <p className="fr-feedback" role="status">Waiting for LabTwin to record the action…</p> :
               pendingTask.rejection ? <><p className="fr-error">{pendingTask.rejection}</p><button disabled={busy} onClick={() => confirmTask(pendingTask)}>Log rejected action</button></> :
               <ActionForm key={run?.runId + ':' + pendingTask.id} action={pendingTask.action} slot={vial.slot} volume={vial.volume} busy={busy} onSubmit={input => confirmTask(pendingTask, input)}/>}
           </section>}

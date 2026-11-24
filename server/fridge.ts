@@ -194,7 +194,7 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
     return transaction(() => {
       readRun();
       db.exec('DELETE FROM inventory_events; DELETE FROM vials; DELETE FROM simulation_run;');
-      createDemoInventory().forEach(vial => add(vial, 'LabSim baseline'));
+      createDemoInventory().forEach(vial => add(vial, 'LabTwin baseline'));
       const runId = randomUUID();
       db.prepare("INSERT INTO simulation_run VALUES(1,?,0,'[]','[]')").run(runId);
       return {runId};
@@ -204,7 +204,7 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
   function syncSimulation(input: Record<string, unknown>) {
     return transaction(() => {
       const run = readRun();
-      if (!run || run.run_id !== input.runId) throw new RequestError(409, 'Another LabSim tab reset this inventory. Reset this tab to start a new run.');
+      if (!run || run.run_id !== input.runId) throw new RequestError(409, 'Another LabTwin tab reset this inventory. Reset this tab to start a new run.');
       const start = input.start;
       const updates = input.updates as SimulationInventoryUpdate[];
       const prompts = input.prompts as SimulationInventoryPrompt[];
