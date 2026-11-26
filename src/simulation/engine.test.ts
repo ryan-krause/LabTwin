@@ -287,7 +287,7 @@ test('request lifecycle tracks work, completion, custody IDs and stockouts witho
   const antibodies=result.requests.filter(r=>r.kind==='antibody');
   assert.ok(result.completed>=25);
   assert.equal(antibodies.filter(r=>r.completedAt!==null).length,result.completed);
-  assert.ok(antibodies.filter(r=>r.completedAt!==null).every(r=>r.step===5));
+  assert.ok(antibodies.filter(r=>r.completedAt!==null).every(r=>r.step===6));
   assert.equal(antibodies.filter(r=>r.stockout).length,result.antibodyStockouts);
   assert.ok(result.requests.filter(r=>r.kind==='specimen' && r.completedAt!==null).length>0);
 });
@@ -382,4 +382,24 @@ test('disposition quarantine runs once a day by default and assigns scientists t
   disabled.advance(90000,true);
   assert.equal(disabled.snapshot().quarantineDisposed,0);
   assert.equal(disabled.snapshot().requests.filter(r=>r.kind==='quarantine').length,0);
+});
+
+
+test('pre-plate volume check skips under-volume vials and prevents aborted 96-well plates',()=>{
+  const base={...DEFAULT_CONFIG,misplacedReturnProbability:0,qrCompliance:1,plateRequiredVolume:100,flowArrivalRate:0,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:0};
+  // With pre-plate volume check enabled: AB-003 (125 µL) drops to 25 µL after 1 plate and is skipped instead of aborting a plate
+  const checked=new LabSimulation(42,{...base,checkVolumeBeforePlate:true});
+  checked.advance(7200,true);
+  const checkedSnap=checked.snapshot();
+  assert.ok(checkedSnap.lowVolumeSkips>0,'Expected pre-plate check to skip partial vial below 100 µL');
+  assert.equal(checkedSnap.abortedPlates,0,'Expected zero aborted 96-well plates when pre-plate check is enabled with accurate records');
+  const ab003=checkedSnap.vials.find(v=>v.id==='AB-003')!;
+  assert.equal(ab003.volume,25);
+
+  // Without pre-plate volume check: scientist grabs the 25 µL partial vial and aborts the 96-well plate at the bench
+  const unchecked=new LabSimulation(42,{...base,checkVolumeBeforePlate:false});
+  unchecked.advance(7200,true);
+  const uncheckedSnap=unchecked.snapshot();
+  assert.ok(uncheckedSnap.abortedPlates>0,'Expected aborted 96-well plates when volume is not checked before starting');
+  assert.ok(uncheckedSnap.events.some(e=>e.action.includes('96-well plate aborted')));
 });

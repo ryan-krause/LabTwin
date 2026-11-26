@@ -19,6 +19,7 @@ export type StabilityAlertCode =
 
 export const DEFAULT_RT_WARNING_FRACTION = 0.75;
 export const DEFAULT_PILOT_THAW_SECONDS = 300;
+export const DEFAULT_PLATE_VOLUME_UL = 50;
 
 export interface BoxSpec {
   id: string;

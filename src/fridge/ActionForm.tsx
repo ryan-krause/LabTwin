@@ -1,6 +1,6 @@
 import {useState, type FormEvent} from 'react';
 import {
-  actionLabels, ALL_BOXES, BOX_COLS, BOX_ROWS, FRIDGE_TOPOLOGY, isValidSlot,
+  actionLabels, ALL_BOXES, BOX_COLS, BOX_ROWS, DEFAULT_PLATE_VOLUME_UL, FRIDGE_TOPOLOGY, isValidSlot,
   parseSlot, slotStorageTemp, storageTempShort,
   type ActionDetails, type StorageTemp, type VialAction,
 } from './model';
@@ -26,7 +26,12 @@ export default function ActionForm({
   const [amount, setAmount] = useState('');
   const [experiment, setExperiment] = useState('');
   const [returnSlot, setReturnSlot] = useState(slot);
+  const [requiredPlateVol, setRequiredPlateVol] = useState(String(Math.max(suggestedAmount ?? 5, DEFAULT_PLATE_VOLUME_UL)));
   const [error, setError] = useState('');
+
+  const parsedReqVol = Number(requiredPlateVol);
+  const reqVolValid = Number.isFinite(parsedReqVol) && parsedReqVol > 0;
+  const insufficientForPlate = action === 'checkout' && reqVolValid && volume < parsedReqVol;
 
   const initialParsed = parseSlot(slot) ?? parseSlot(ALL_BOXES[0].key + '-A1')!;
   const [pickerShelf, setPickerShelf] = useState(initialParsed.shelfId);
@@ -58,6 +63,10 @@ export default function ActionForm({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (insufficientForPlate) {
+      setError(`Insufficient vial volume (${volume} µL available < ${parsedReqVol} µL required for 96-well plate).`);
+      return;
+    }
     if (action === 'usage' && (!experiment.trim() || !Number.isFinite(Number(amount)) || Number(amount) < .01 || Number(amount) > volume)) {
       setError('Enter an experiment ID and a volume within the available stock.');
       return;
@@ -71,6 +80,13 @@ export default function ActionForm({
   }
 
   return <form className="fr-action-form" onSubmit={submit}>
+    {action === 'checkout' && <div className="fr-field-row">
+      <label>96-well plate required volume (µL)<small className="fr-hint">Verifies adequate stock before starting plate</small>
+        <input value={requiredPlateVol} type="number" inputMode="decimal" min="1" step="5" onChange={event => setRequiredPlateVol(event.target.value)} disabled={busy}/>
+      </label>
+    </div>}
+    {action === 'checkout' && reqVolValid && !insufficientForPlate && <p className="fr-volume-preview" role="status">Adequate volume for 96-well plate: <strong>{volume.toLocaleString()} µL available</strong> (≥ {parsedReqVol.toLocaleString()} µL required)</p>}
+    {insufficientForPlate && <p className="fr-error" role="alert">Insufficient volume for 96-well plate: only {volume.toLocaleString()} µL remaining (&lt; {parsedReqVol.toLocaleString()} µL required). Select another vial or lower the required volume.</p>}
     {action === 'usage' && <div className="fr-field-row">
       <label>Experiment ID<input value={experiment} maxLength={100} required onChange={event => setExperiment(event.target.value)}/></label>
       <label>Volume used (µL){suggestedAmount ? <small className="fr-hint">Standard draw: {suggestedAmount} µL</small> : null}
@@ -126,6 +142,6 @@ export default function ActionForm({
     {wrongZoneWarning && <p className="fr-warn" role="status">Slot {trimmedSlot} is {storageTempShort(targetZone!)} (expected {storageTempShort(storageTemp!)}).</p>}
     {action === 'discard' && <label className="fr-checkbox"><input type="checkbox" required/>Confirm disposal{quarantined ? ` of quarantined vial (${volume} µL remaining)` : volume > 0 ? ` of ${volume} µL remaining` : ' of this empty vial'}</label>}
     {error && <p className="fr-error" role="alert">{error}</p>}
-    <button type="submit" className={`fr-primary ${action === 'discard' ? 'fr-danger' : ''}`} disabled={busy}>{busy ? 'Saving…' : actionLabels[action]}</button>
+    <button type="submit" className={`fr-primary ${action === 'discard' ? 'fr-danger' : ''}`} disabled={busy || insufficientForPlate}>{busy ? 'Saving…' : actionLabels[action]}</button>
   </form>;
 }

@@ -56,6 +56,7 @@ export interface Snapshot {
   scans: number; skipped: number; rejected: number; discarded: number; accuracy: number;
   activeWarnings: number; activeAlarms: number; physicalAlarms: number; falseAlarms: number;
   quarantinedVials: number; quarantineDisposed: number; compromisedAssays: number;
+  lowVolumeSkips: number; abortedPlates: number;
   instrument: string[]; instrumentQueue: string[]; fridgeQueue: string[];
 }
 interface Scheduled { time: number; order: number; kind: string; scientistId: string }
@@ -96,9 +97,11 @@ export class LabSimulation {
   private specimenStep = new Map<string, number>();
   private physicalRtAlarmed = new Set<string>();
   private recordedRtAlarmed = new Set<string>();
+  private abortedRequests = new Set<string>();
+  private physicallyShortVials = new Set<string>();
   readonly inventoryUpdates: SimulationInventoryUpdate[] = [];
   completed = 0; searches = 0; searchSeconds = 0; queueSeconds = 0; scans = 0; rejected = 0; skipped = 0; discarded = 0;
-  quarantineDisposed = 0; compromisedAssays = 0;
+  quarantineDisposed = 0; compromisedAssays = 0; lowVolumeSkips = 0; abortedPlates = 0;
   instrument: string[] = []; instrumentQueue: string[] = []; fridgeQueue: string[] = [];
   private fridge: string | null = null; private agenda: Scheduled[] = []; private order = 0; private sequence = 0; private seed: number; readonly config: ScenarioConfig; misplacedReturns = 0; operatorSeconds = 0;
   private waitingSince = new Map<string, number>();
@@ -167,10 +170,17 @@ export class LabSimulation {
     v.recordedStability = this.evalRecorded(v);
   }
 
+  private requiredPlateVolume(v: Vial) {
+    return Math.max(v.assayVolume, this.config.plateRequiredVolume);
+  }
+
   private isVialUsable(v: Vial) {
-    if (v.volume < v.assayVolume) return false;
+    if (v.location === 'discarded' || this.physicallyShortVials.has(v.id)) return false;
     if (this.config.blockAlarmedVials && this.evalRecorded(v).quarantined) return false;
-    return true;
+    if (this.config.checkVolumeBeforePlate) {
+      return v.recordedVolume >= this.requiredPlateVolume(v);
+    }
+    return v.volume > 0;
   }
 
   // Keyed draws keep scientist/task randomness independent of event ordering.
@@ -234,7 +244,7 @@ export class LabSimulation {
     const rec = this.evalRecorded(v);
     const conflict = custodyConflict({...this.recordedCustody(v), volume: v.recordedVolume, quarantined: rec.quarantined}, kind, s.name, {blockQuarantined: this.config.blockAlarmedVials});
     if (conflict) return conflict;
-    if (kind === 'usage' && v.recordedVolume < v.assayVolume) return 'Volume used exceeds the recorded stock.';
+    if (kind === 'usage' && v.recordedVolume < this.requiredPlateVolume(v)) return 'Volume used exceeds the recorded stock.';
     if (kind === 'return' && this.vials.some(other => other.id !== v.id && other.recordedLocation === 'fridge' && other.recordedSlot === v.actualSlot)) {
       return `Slot ${v.actualSlot} is occupied in the inventory record.`;
     }
@@ -264,7 +274,8 @@ export class LabSimulation {
         }
       }
       if (action.kind === 'usage') {
-        v.recordedVolume = Math.max(0, Number((v.recordedVolume - v.assayVolume).toPrecision(12)));
+        const used = this.requiredPlateVolume(v);
+        v.recordedVolume = Math.max(0, Number((v.recordedVolume - used).toPrecision(12)));
       }
       if (action.kind === 'return') {
         const elapsed = v.recordedCheckedOutAt !== null ? Math.max(0, this.time - v.recordedCheckedOutAt) : 0;
@@ -321,9 +332,9 @@ export class LabSimulation {
       }
     } else this.finish(s);
   }
-  private takeToBench(s: Scientist) { this.setRequestStep(s, 1); this.releaseFridge(); s.task = 'Carrying antibody to bench'; this.walk(s, this.bench(s), 'bench'); }
-  private beginProcessing(s: Scientist) { this.setRequestStep(s, 2); this.instrument.push(s.id); s.stage = 'processing'; s.task = 'Plate reader · assay in progress'; this.log(s.name, s.vialId, 'Assay started · plate reader slot acquired', true); this.schedule(this.config.processingSeconds, 'processed', s.id); }
-  private returnMaterial(s: Scientist) { this.setRequestStep(s, 4); s.task = this.vial(s).volume === 0 ? 'Taking empty vial to waste' : 'Returning antibody to storage'; const closestWaste = distance(s.position, WASTE) <= distance(s.position, CHEMISTRY_WASTE) ? WASTE : CHEMISTRY_WASTE; this.walk(s, this.vial(s).volume === 0 ? closestWaste : FRIDGE, 'returned'); }
+  private takeToBench(s: Scientist) { this.setRequestStep(s, 2); this.releaseFridge(); s.task = 'Carrying antibody to bench'; this.walk(s, this.bench(s), 'bench'); }
+  private beginProcessing(s: Scientist) { this.setRequestStep(s, 3); this.instrument.push(s.id); s.stage = 'processing'; s.task = 'Plate reader · 96-well assay in progress'; this.log(s.name, s.vialId, 'Assay started · plate reader slot acquired', true); this.schedule(this.config.processingSeconds, 'processed', s.id); }
+  private returnMaterial(s: Scientist) { this.setRequestStep(s, 5); s.task = this.vial(s).volume === 0 ? 'Taking empty vial to waste' : 'Returning antibody to storage'; const closestWaste = distance(s.position, WASTE) <= distance(s.position, CHEMISTRY_WASTE) ? WASTE : CHEMISTRY_WASTE; this.walk(s, this.vial(s).volume === 0 ? closestWaste : FRIDGE, 'returned'); }
   private finish(s: Scientist) {
     const request = this.activeRequest(s);
     request.completedAt = this.time;
@@ -333,9 +344,13 @@ export class LabSimulation {
     v.reservedBy = null;
     s.vialId = null;
     if (request.kind === 'antibody') {
-      s.experiments++;
-      this.completed++;
-      s.task = 'Documenting experiment';
+      if (this.abortedRequests.has(request.id)) {
+        s.task = 'Returning to bench after aborted 96-well plate';
+      } else {
+        s.experiments++;
+        this.completed++;
+        s.task = 'Documenting experiment';
+      }
     } else {
       s.task = 'Returning to bench after quarantine disposal';
     }
@@ -420,6 +435,10 @@ export class LabSimulation {
         !this.vials.some(v => v.target === request.target && this.isVialUsable(v))) {
         request.stockout = true;
         this.antibodyStockouts++;
+        const hasPartial = this.vials.some(v => v.target === request.target && v.location !== 'discarded' && v.recordedVolume > 0 && (!this.config.blockAlarmedVials || !this.evalRecorded(v).quarantined));
+        if (this.config.checkVolumeBeforePlate && hasPartial) {
+          this.log('System', null, `Pre-plate volume check blocked ${request.id} · no Anti-${request.target} vial has ≥ ${this.config.plateRequiredVolume} µL for 96-well plate`, true);
+        }
       }
       if (request.kind === 'quarantine' && request.technicianId === null && request.completedAt === null) {
         const v = this.vials.find(item => item.id === request.vialId);
@@ -449,13 +468,32 @@ export class LabSimulation {
     request.assignedAt = this.time;
     s.requestId = request.id;
     if (request.kind === 'antibody') {
+      if (this.config.checkVolumeBeforePlate) {
+        const insufficient = this.vials.filter(v =>
+          v.target === request.target && v.location === 'fridge' && !v.reservedBy &&
+          v.recordedVolume > 0 && v.recordedVolume < this.requiredPlateVolume(v) &&
+          (!this.config.blockAlarmedVials || !this.evalRecorded(v).quarantined),
+        );
+        for (const shortVial of insufficient) {
+          this.lowVolumeSkips++;
+          this.log(s.name, shortVial.id, `Pre-plate volume check · skipped ${shortVial.id} (${shortVial.recordedVolume} µL < ${this.requiredPlateVolume(shortVial)} µL for 96-well plate)`, true);
+        }
+      }
       const candidates = this.vials.filter(v => v.target === request.target && v.location === 'fridge' && !v.reservedBy && this.isVialUsable(v));
       const vial = candidates.find(v => !parseSlot(v.slot)?.backup) ?? candidates[0]!;
+      const required = this.requiredPlateVolume(vial);
       request.vialId = vial.id;
       vial.reservedBy = s.id;
       s.vialId = vial.id;
+      this.setRequestStep(s, 1);
       s.task = `Retrieve ${vial.name}`;
-      this.log(s.name, vial.id, `${request.id} assigned · ${vial.assayVolume} µL required`, true);
+      this.log(
+        s.name, vial.id,
+        this.config.checkVolumeBeforePlate
+          ? `${request.id} assigned · volume check passed (${vial.recordedVolume} µL ≥ ${required} µL for 96-well plate)`
+          : `${request.id} assigned · ${required} µL required for 96-well plate`,
+        true,
+      );
       this.walk(s, FRIDGE, 'fridge');
     } else if (request.kind === 'quarantine') {
       const vial = this.vials.find(v => v.id === request.vialId)!;
@@ -608,7 +646,7 @@ export class LabSimulation {
       this.pending.push({
         id: ++this.sequence, scientistId: s.id, vialId: s.vialId!, kind,
         expected: kind === 'return' ? v.actualSlot : s.vialId!,
-        experimentId: this.experimentId(s), amount: v.assayVolume,
+        experimentId: this.experimentId(s), amount: this.requiredPlateVolume(v),
         rejection: this.inventoryRejection(s, kind),
       });
       return;
@@ -653,11 +691,23 @@ export class LabSimulation {
         this.request(s, 'discard');
         break;
       }
-      case 'bench': s.stage = 'preparing'; s.task = 'Preparing assay at bench'; this.schedule(this.config.preparationSeconds, 'prepared', s.id); break;
-      case 'prepared': s.task = 'Taking assay plate to reader'; this.walk(s, INSTRUMENT, 'reader'); break;
+      case 'bench': {
+        const v = this.vial(s);
+        const required = this.requiredPlateVolume(v);
+        if (v.volume < required) {
+          this.abortedPlates++;
+          this.abortedRequests.add(this.activeRequest(s).id);
+          this.physicallyShortVials.add(v.id);
+          this.log(s.name, v.id, `96-well plate aborted · ${v.id} has only ${v.volume} µL (< ${required} µL required; recorded ${v.recordedVolume} µL)`, false);
+          this.returnMaterial(s);
+          break;
+        }
+        s.stage = 'preparing'; s.task = 'Preparing 96-well plate at bench'; this.schedule(this.config.preparationSeconds, 'prepared', s.id); break;
+      }
+      case 'prepared': s.task = 'Taking 96-well plate to reader'; this.walk(s, INSTRUMENT, 'reader'); break;
       case 'reader': if (this.instrument.length < this.config.readerCapacity) this.beginProcessing(s); else { s.stage = 'queued'; s.task = 'Queued for plate reader'; this.instrumentQueue.push(s.id); this.waitingSince.set(s.id, this.time); } break;
       case 'processed': {
-        this.setRequestStep(s, 3);
+        this.setRequestStep(s, 4);
         this.instrument = this.instrument.filter(id => id !== s.id); const next = this.instrumentQueue.shift(); if (next) { this.queueSeconds += this.time - (this.waitingSince.get(next) ?? this.time); this.waitingSince.delete(next); this.beginProcessing(this.scientists.find(s => s.id === next)!); }
         const v = this.vial(s);
         this.refreshStability(v);
@@ -665,8 +715,9 @@ export class LabSimulation {
           this.compromisedAssays++;
           this.log(s.name, v.id, 'Compromised assay · vial had exceeded physical stability limits', false);
         }
-        v.volume = Math.max(0, Number((v.volume - v.assayVolume).toPrecision(12)));
-        this.log(s.name, v.id, `Experiment used ${v.assayVolume} µL · ${v.volume} µL remaining`, false);
+        const used = this.requiredPlateVolume(v);
+        v.volume = Math.max(0, Number((v.volume - used).toPrecision(12)));
+        this.log(s.name, v.id, `Experiment used ${used} µL (96-well plate) · ${v.volume} µL remaining`, false);
         this.request(s, 'usage'); break;
       }
       case 'return-delay':
@@ -762,6 +813,7 @@ export class LabSimulation {
       searches: this.searches, searchSeconds: this.searchSeconds, queueSeconds: this.queueSeconds,
       scans: this.scans, skipped: this.skipped, rejected: this.rejected, discarded: this.discarded, accuracy,
       activeWarnings, activeAlarms, physicalAlarms, falseAlarms, quarantinedVials, quarantineDisposed: this.quarantineDisposed, compromisedAssays: this.compromisedAssays,
+      lowVolumeSkips: this.lowVolumeSkips, abortedPlates: this.abortedPlates,
       instrument: this.instrument, instrumentQueue: this.instrumentQueue, fridgeQueue: this.fridgeQueue,
     });
   }

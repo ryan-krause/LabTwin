@@ -81,8 +81,12 @@ export function workflowSteps(experiment:Workflow){
 }
 
 export const ANTIBODY_WORKFLOW_STEPS = [
-  'Retrieve and check out antibody', 'Prepare assay at bench', 'Run assay at plate reader',
-  'Record antibody consumption', 'Return remaining antibody or discard empty vial',
+  'Verify adequate vial volume for 96-well plate',
+  'Retrieve and check out antibody',
+  'Prepare 96-well plate at bench',
+  'Run assay at plate reader',
+  'Record antibody consumption',
+  'Return remaining antibody or discard empty vial',
 ];
 
 export const QUARANTINE_WORKFLOW_STEPS = [
