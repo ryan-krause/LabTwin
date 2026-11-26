@@ -1,5 +1,6 @@
 import {
-  createDemoInventory, custodyConflict, evaluateVialStability, slotStorageTemp,
+  createDemoInventory, custodyConflict, evaluateVialStability, parseSlot, slotStorageTemp,
+  STORAGE_SLOTS,
   type ReagentFormat, type SimulationInventoryUpdate, type StabilityEvaluation,
   type StorageTemp, type VialAction,
 } from '../fridge/model';
@@ -77,7 +78,6 @@ const SPECIMEN_RATE_KEYS = {
   'Flow cytometry': 'flowArrivalRate', ddPCR: 'ddpcrArrivalRate', Microscopy: 'microscopyArrivalRate', [HISTOLOGY]: 'histologyArrivalRate',
 } as const;
 const ANTIBODY_TARGETS: AntibodyTarget[] = ['CD3', 'CD19', 'CD4'];
-const STORAGE_SLOTS = ['A1', 'A2', 'A3', 'B1', 'B2', 'B3', 'C1', 'C2', 'C3', 'D1', 'D2', 'D3', 'E1', 'E2', 'E3'];
 
 /** The rendering layer never advances or mutates this model. All time is simulated seconds. */
 export class LabSimulation {
@@ -449,7 +449,8 @@ export class LabSimulation {
     request.assignedAt = this.time;
     s.requestId = request.id;
     if (request.kind === 'antibody') {
-      const vial = this.vials.find(v => v.target === request.target && v.location === 'fridge' && !v.reservedBy && this.isVialUsable(v))!;
+      const candidates = this.vials.filter(v => v.target === request.target && v.location === 'fridge' && !v.reservedBy && this.isVialUsable(v));
+      const vial = candidates.find(v => !parseSlot(v.slot)?.backup) ?? candidates[0]!;
       request.vialId = vial.id;
       vial.reservedBy = s.id;
       s.vialId = vial.id;
@@ -680,9 +681,23 @@ export class LabSimulation {
           const occupied = new Set(this.vials.filter(other => other.id !== v.id && other.location === 'fridge').map(other => other.actualSlot));
           const wrong = this.taskDraw(s, 'return') < this.config.misplacedReturnProbability;
           const alternatives = STORAGE_SLOTS.filter(slot => slot !== v.slot && !occupied.has(slot));
-          v.actualSlot = wrong || occupied.has(v.slot)
-            ? (alternatives[Math.floor(this.taskDraw(s, 'return-slot') * alternatives.length)] ?? v.slot)
-            : v.slot;
+          if (wrong || occupied.has(v.slot)) {
+            const home = parseSlot(v.slot);
+            const sameBox = home ? alternatives.filter(slot => parseSlot(slot)?.boxKey === home.boxKey) : [];
+            const sameZoneOtherBox = home ? alternatives.filter(slot => {
+              const p = parseSlot(slot);
+              return p !== null && p.boxKey !== home.boxKey && p.storageTemp === home.storageTemp;
+            }) : [];
+            const wrongZone = home ? alternatives.filter(slot => parseSlot(slot)?.storageTemp !== home.storageTemp) : [];
+            const tier = this.taskDraw(s, 'return-tier');
+            const pool =
+              tier < 0.65 ? (sameBox.length ? sameBox : sameZoneOtherBox.length ? sameZoneOtherBox : alternatives) :
+              tier < 0.90 ? (sameZoneOtherBox.length ? sameZoneOtherBox : sameBox.length ? sameBox : alternatives) :
+              (wrongZone.length ? wrongZone : alternatives);
+            v.actualSlot = pool[Math.floor(this.taskDraw(s, 'return-slot') * pool.length)] ?? v.slot;
+          } else {
+            v.actualSlot = v.slot;
+          }
           if (v.actualSlot !== v.slot) this.misplacedReturns++;
           const targetZone = slotStorageTemp(v.actualSlot);
           if (targetZone === '-20C') {

@@ -41,7 +41,7 @@ test('standalone HTTP API serves JSON, validates actions and preserves custody a
   }
   const list = await api.request('/api/fridge/vials');
   assert.equal(list.status, 200);
-  assert.equal((await list.json()).vials.length, 9);
+  assert.equal((await list.json()).vials.length, 80);
   const path = '/api/fridge/vials/AB-004/actions';
   const malformed = await fetch(api.origin + path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{'});
   assert.equal(malformed.status, 400);
@@ -65,12 +65,12 @@ test('standalone HTTP API shares simulation confirmations while isolating pilot 
   const {start} = await fixture(t);
   const api = await start();
   const {runId} = await (await api.request('/api/fridge/simulation/reset', {})).json();
-  const prompt = {id: 42, vialId: 'AB-004', actor: 'Maya Chen', action: 'checkout', slot: 'B1', experiment: 'REQ-001', rejection: null};
+  const prompt = {id: 42, vialId: 'AB-004', actor: 'Maya Chen', action: 'checkout', slot: 'S1-R1-B1-A2', experiment: 'REQ-001', rejection: null};
   assert.equal((await api.request('/api/fridge/simulation/sync', {runId, start: 0, updates: [], prompts: [prompt]})).status, 200);
   assert.equal((await api.request('/api/fridge/simulation/confirm', {runId, id: 42})).status, 202);
   const sync = await (await api.request('/api/fridge/simulation/sync', {runId, start: 0, updates: [], prompts: [prompt]})).json();
   assert.deepEqual(sync.submitted, [42]);
-  const checkout = {vialId: 'AB-004', actor: 'Maya Chen', action: 'checkout', holder: 'Maya Chen', status: 'checked-out', slot: 'B1', volume: 100, amount: null, experiment: null};
+  const checkout = {vialId: 'AB-004', actor: 'Maya Chen', action: 'checkout', holder: 'Maya Chen', status: 'checked-out', slot: 'S1-R1-B1-A2', volume: 100, amount: null, experiment: null};
   assert.equal((await api.request('/api/fridge/simulation/sync', {runId, start: 0, updates: [checkout], prompts: []})).status, 200);
   assert.equal((await (await api.request('/api/fridge/simulation/vials/AB-004')).json()).vial.holder, 'Maya Chen');
   assert.equal((await (await api.request('/api/fridge/vials/AB-004')).json()).vial.holder, null);

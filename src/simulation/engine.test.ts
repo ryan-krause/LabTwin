@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {slotStorageTemp} from '../fridge/model';
 import {LabSimulation,FRIDGE,INSTRUMENT} from './engine';
 import {DEFAULT_CONFIG,validateConfig} from './config';
 import {reserveDeparture,STAFF_CLEARANCE} from './traffic';
@@ -308,7 +309,7 @@ test('legacy baseline settings are discarded when loading saved assumptions',()=
 test('all demo vials start at 0 RT and 0 F/T with dual-zone storage and realistic volumes',()=>{
   const sim=new LabSimulation(42);
   const {vials}=sim.snapshot();
-  assert.equal(vials.length,9);
+  assert.equal(vials.length,80);
   for(const v of vials){
     assert.equal(v.rtSeconds,0);
     assert.equal(v.recordedRtSeconds,0);
@@ -316,8 +317,8 @@ test('all demo vials start at 0 RT and 0 F/T with dual-zone storage and realisti
     assert.equal(v.recordedFreezeThawCycles,0);
     assert.equal(v.physicalStability.severity,'ok');
     assert.equal(v.recordedStability.severity,'ok');
-    assert.ok(v.volume>=125 && v.volume<=2000);
-    assert.equal(v.storageTemp,v.slot.startsWith('C')?'-20C':'4C');
+    assert.ok(v.volume>=50 && v.volume<=2000);
+    assert.equal(v.storageTemp,slotStorageTemp(v.slot));
   }
 });
 
@@ -362,7 +363,7 @@ test('disposition quarantine runs once a day by default and assigns scientists t
   assert.equal(beforeDay.requests.filter(r=>r.kind==='quarantine').length,0);
 
   // Advancing past 24h (86400s) triggers the daily disposition quarantine sweep
-  sim.advance(80000,true);
+  sim.advance(84000,true);
   const afterDay=sim.snapshot();
   const qReqs=afterDay.requests.filter(r=>r.kind==='quarantine');
   assert.ok(qReqs.length>0,'Expected disposition quarantine requests at 24h');

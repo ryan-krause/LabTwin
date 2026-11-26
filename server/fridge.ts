@@ -6,8 +6,8 @@ import type {IncomingMessage, ServerResponse} from 'node:http';
 import {parse} from 'csv-parse/sync';
 import {
   actionLabels, createDemoInventory, custodyConflict, defaultStabilityForTemp,
-  DEFAULT_PILOT_THAW_SECONDS, evaluateVialStability, simulationActionError, slotStorageTemp,
-  SLOT_PATTERN, VIAL_PATTERN,
+  DEFAULT_PILOT_THAW_SECONDS, evaluateVialStability, isValidSlot, simulationActionError,
+  slotStorageTemp, VIAL_PATTERN,
   type InventoryEvent, type ReagentFormat, type SimulationInventoryPrompt,
   type SimulationInventoryState, type SimulationInventoryUpdate, type StabilityAlertCode,
   type StorageTemp, type VialAction, type VialRecord,
@@ -17,12 +17,7 @@ class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-const coreCsvColumns = ['id', 'name', 'target', 'lot', 'slot', 'volume_ul'];
-const extendedV2CsvColumns = [
-  ...coreCsvColumns,
-  'storage_temp', 'format', 'assay_volume_ul', 'max_rt_hours', 'max_freeze_thaw', 'prior_rt_hours', 'prior_freeze_thaw',
-];
-const extendedV3CsvColumns = [
+const csvColumns = [
   'id', 'name', 'target', 'vendor', 'lot', 'slot', 'volume_ul',
   'storage_temp', 'format', 'assay_volume_ul', 'max_rt_hours', 'max_freeze_thaw', 'prior_rt_hours', 'prior_freeze_thaw',
 ];
@@ -65,8 +60,8 @@ function nonNegInt(value: unknown, label: string, max = 10000) {
 }
 
 function storageSlot(value: unknown) {
-  const slot = field(value, 'a slot', 3).toUpperCase();
-  if (!SLOT_PATTERN.test(slot)) throw new RequestError(400, 'Use a rack letter and position, such as A1 or B12.');
+  const slot = field(value, 'a slot', 20).toUpperCase();
+  if (!isValidSlot(slot)) throw new RequestError(400, 'Use a valid fridge location such as S1-R1-B1-A1.');
   return slot;
 }
 
@@ -173,37 +168,7 @@ export function openFridge(
     }
   }
 
-  function ensureColumn(table: string, name: string, definition: string) {
-    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{name: string}>;
-    if (!columns.some(col => col.name === name)) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
-    }
-  }
-
-  // Run schema migrations before preparing queries that reference v2/v3 columns.
-  transaction(() => {
-    const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
-    if (version >= 3) return;
-    if (version === 1) {
-      ensureColumn('vials', 'format', "TEXT NOT NULL DEFAULT 'conjugate'");
-      ensureColumn('vials', 'storage_temp', "TEXT NOT NULL DEFAULT '4C'");
-      ensureColumn('vials', 'initial_volume', 'REAL NOT NULL DEFAULT 500');
-      ensureColumn('vials', 'assay_volume', 'REAL NOT NULL DEFAULT 25');
-      ensureColumn('vials', 'max_rt_seconds', 'REAL NOT NULL DEFAULT 86400');
-      ensureColumn('vials', 'max_freeze_thaw', 'INTEGER NOT NULL DEFAULT 0');
-      ensureColumn('vials', 'rt_seconds', 'REAL NOT NULL DEFAULT 0');
-      ensureColumn('vials', 'freeze_thaw_cycles', 'INTEGER NOT NULL DEFAULT 0');
-      ensureColumn('vials', 'checked_out_at', 'TEXT');
-      ensureColumn('inventory_events', 'rt_delta_seconds', 'REAL');
-      ensureColumn('inventory_events', 'ft_delta', 'INTEGER');
-      ensureColumn('inventory_events', 'alerts', 'TEXT');
-      db.exec('UPDATE vials SET initial_volume = volume WHERE initial_volume = 500 AND volume > 0');
-    }
-    if (version > 0 && version < 3) {
-      ensureColumn('vials', 'vendor', "TEXT NOT NULL DEFAULT ''");
-    }
-    db.exec('PRAGMA user_version=3');
-  });
+  db.exec('PRAGMA user_version=4');
 
   const get = db.prepare(`SELECT ${vialSelect} FROM vials WHERE id = ?`);
   const getVial = (id: string) => get.get(id) as VialRecord | undefined;
@@ -370,19 +335,11 @@ export function openFridge(
       throw new RequestError(400, 'Could not read the CSV. Check that each row matches the template.');
     }
     const header = rows.shift()?.map(value => value.toLowerCase());
-    const headerKey = header?.join(',');
-    const isCore = headerKey === coreCsvColumns.join(',');
-    const isExtendedV2 = headerKey === extendedV2CsvColumns.join(',');
-    const isExtendedV3 = headerKey === extendedV3CsvColumns.join(',');
-    const isExtended = isExtendedV2 || isExtendedV3;
-    if ((!isCore && !isExtended) || rows.length === 0 || !header) {
+    if (!header || header.join(',') !== csvColumns.join(',') || rows.length === 0) {
       throw new RequestError(400, 'Use the template headers and include at least one vial.');
     }
     const col = new Map(header.map((name, idx) => [name, idx]));
-    const cell = (row: string[], name: string) => {
-      const idx = col.get(name);
-      return idx === undefined ? undefined : row[idx];
-    };
+    const cell = (row: string[], name: string) => row[col.get(name)!];
     return transaction(() => {
       rows.forEach((row, index) => {
         try {
@@ -405,23 +362,23 @@ export function openFridge(
           const quantity = amount(rawVolume === '' || rawVolume === undefined ? NaN : Number(rawVolume), 'starting volume', 0);
           const slot = storageSlot(rawSlot);
           let storageTemp: StorageTemp = slotStorageTemp(slot);
-          if (isExtended && rawTemp) {
+          if (rawTemp) {
             const normalized = rawTemp.toUpperCase().replace(/\s*°?C?$/, 'C') as StorageTemp;
             if (!validTemps.has(normalized)) throw new RequestError(400, 'Use 4C or -20C for storage_temp.');
             storageTemp = normalized;
           }
           const defaults = defaultStabilityForTemp(storageTemp);
           let format: ReagentFormat = defaults.format;
-          if (isExtended && rawFormat) {
+          if (rawFormat) {
             const normalized = rawFormat.toLowerCase() as ReagentFormat;
             if (!validFormats.has(normalized)) throw new RequestError(400, 'Use tandem-conjugate, conjugate, purified, or purified-carrier-free for format.');
             format = normalized;
           }
-          const assayVolume = isExtended && rawAssay ? amount(Number(rawAssay), 'assay volume', 0.01) : defaults.assayVolume;
-          const maxRtSeconds = isExtended && rawMaxRt ? nonNegNumber(Number(rawMaxRt), 'max RT hours', 0.1, 8760) * 3600 : defaults.maxRtSeconds;
-          const maxFreezeThaw = isExtended && rawMaxFt !== undefined && rawMaxFt !== '' ? nonNegInt(Number(rawMaxFt), 'max freeze-thaw cycles', 100) : defaults.maxFreezeThaw;
-          const rtSeconds = isExtended && rawPriorRt ? nonNegNumber(Number(rawPriorRt), 'prior RT hours', 0, 8760) * 3600 : 0;
-          const freezeThawCycles = isExtended && rawPriorFt ? nonNegInt(Number(rawPriorFt), 'prior freeze-thaw cycles', 100) : 0;
+          const assayVolume = rawAssay ? amount(Number(rawAssay), 'assay volume', 0.01) : defaults.assayVolume;
+          const maxRtSeconds = rawMaxRt ? nonNegNumber(Number(rawMaxRt), 'max RT hours', 0.1, 8760) * 3600 : defaults.maxRtSeconds;
+          const maxFreezeThaw = rawMaxFt !== undefined && rawMaxFt !== '' ? nonNegInt(Number(rawMaxFt), 'max freeze-thaw cycles', 100) : defaults.maxFreezeThaw;
+          const rtSeconds = rawPriorRt ? nonNegNumber(Number(rawPriorRt), 'prior RT hours', 0, 8760) * 3600 : 0;
+          const freezeThawCycles = rawPriorFt ? nonNegInt(Number(rawPriorFt), 'prior freeze-thaw cycles', 100) : 0;
           const vendor = rawVendor ? field(rawVendor, 'a vendor') : '';
 
           add({

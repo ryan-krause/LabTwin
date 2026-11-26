@@ -1,12 +1,16 @@
 import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {createRoot} from 'react-dom/client';
-import {AlertTriangle, ArrowLeft, FlaskConical, LocateFixed, PackageOpen, QrCode, Refrigerator, Search, ShieldAlert, Snowflake, Thermometer, Upload} from 'lucide-react';
+import {
+  AlertTriangle, ArrowLeft, Box, FlaskConical, Grid3X3, List, LocateFixed,
+  PackageOpen, QrCode, Refrigerator, Search, ShieldAlert, Snowflake, Thermometer, Upload,
+} from 'lucide-react';
 import Scanner from './Scanner';
 import ActionForm from './ActionForm';
 import Label from './Label';
 import {
-  actionLabels, alertLabels, evaluateVialStability, formatDuration, formatLabels,
-  FRIDGE_ID, fridgeMode, matchesVial, SIMULATION_INVENTORY_QUERY, slotStorageTemp,
+  actionLabels, alertLabels, ALL_BOXES, BOX_COLS, BOX_ROWS, evaluateVialStability,
+  formatDuration, formatLabels, formatSlotBreadcrumb, formatSlotShort, FRIDGE_ID,
+  FRIDGE_TOPOLOGY, fridgeMode, matchesVial, parseSlot, SIMULATION_INVENTORY_QUERY,
   statusLabels, storageTempLabel, storageTempShort, vialIdFromCode, vialUrl,
   type ActionDetails, type InventoryEvent, type SimulationInventoryPrompt,
   type SimulationInventoryState, type StabilityEvaluation, type VialAction,
@@ -22,6 +26,7 @@ const fridgePath = simulation ? simulationPath : pilotPath;
 const inventoryPath = simulation ? 'simulation/' : '';
 type InventoryList = {vials: VialRecord[]} & Partial<SimulationInventoryState>;
 type Filter = 'all' | VialStatus | 'quarantine';
+type ViewMode = 'browse' | 'list';
 
 class ApiError extends Error {
   constructor(message: string, readonly status: number) {super(message);}
@@ -49,7 +54,6 @@ const actionsFor = (vial: VialRecord, stability: StabilityEvaluation): VialActio
 };
 const readSelected = () => new URLSearchParams(location.search).get('vial')?.toUpperCase() ?? '';
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Inventory action failed.';
-const rackLabel = (slot: string) => `Rack ${slot[0]} · ${slot} (${storageTempShort(slotStorageTemp(slot))})`;
 const quantity = (n: number) => `${n.toLocaleString(undefined, {maximumFractionDigits: 4})} µL`;
 
 function stabilityStatusText(vial: VialRecord, stability: StabilityEvaluation) {
@@ -63,6 +67,9 @@ function Fridge() {
   const [selected, setSelected] = useState(readSelected);
   const [run, setRun] = useState<SimulationInventoryState | null>(null);
   const [details, setDetails] = useState<Details | null>(null);
+  const [view, setView] = useState<ViewMode>('browse');
+  const [activeShelf, setActiveShelf] = useState(FRIDGE_TOPOLOGY[0].id);
+  const [activeBoxKey, setActiveBoxKey] = useState(ALL_BOXES[0].key);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState('name');
@@ -140,6 +147,14 @@ function Fridge() {
     setSelected(id);
     setScan(false);
     setFeedback('');
+    if (id && items) {
+      const targetVial = items.find(v => v.id === id);
+      const parsed = targetVial ? parseSlot(targetVial.slot) : null;
+      if (parsed) {
+        setActiveShelf(parsed.shelfId);
+        setActiveBoxKey(parsed.boxKey);
+      }
+    }
   }
   function onCode(code: string) {
     const id = vialIdFromCode(code);
@@ -153,6 +168,11 @@ function Fridge() {
   function saveActor(value: string) {
     setActor(value);
     localStorage.setItem('fridge-operator', value);
+  }
+  function selectShelf(shelfId: string) {
+    setActiveShelf(shelfId);
+    const firstBox = ALL_BOXES.find(b => b.shelfId === shelfId);
+    if (firstBox) setActiveBoxKey(firstBox.key);
   }
 
   async function confirmTask(task: SimulationInventoryPrompt, input: ActionDetails = {}) {
@@ -225,6 +245,19 @@ function Fridge() {
   const quarantinedCount = evaluatedItems?.filter(({stability}) => stability.quarantined).length ?? 0;
   const warningCount = evaluatedItems?.filter(({item, stability}) => item.status !== 'discarded' && stability.severity === 'warning').length ?? 0;
 
+  const occupiedSlots = new Map<string, string>();
+  const slotMap = new Map<string, {item: VialRecord; stability: StabilityEvaluation}>();
+  evaluatedItems?.forEach(entry => {
+    if (entry.item.status === 'stored') {
+      occupiedSlots.set(entry.item.slot, entry.item.id);
+    }
+    if (entry.item.status !== 'discarded' && !slotMap.has(entry.item.slot)) {
+      slotMap.set(entry.item.slot, entry);
+    }
+  });
+
+  const effectiveView: ViewMode = query.trim() ? 'list' : view;
+
   const visible = evaluatedItems?.filter(({item, stability}) => {
     const filterMatch =
       filter === 'all' ? true :
@@ -242,6 +275,9 @@ function Fridge() {
     sort === 'stability' ? (b.stability.rtFraction - a.stability.rtFraction) || (b.item.freezeThawCycles - a.item.freezeThawCycles) :
     a.item.name.localeCompare(b.item.name, undefined, {numeric: true}) || a.item.id.localeCompare(b.item.id),
   );
+
+  const currentShelfSpec = FRIDGE_TOPOLOGY.find(s => s.id === activeShelf) ?? FRIDGE_TOPOLOGY[0];
+  const currentBoxInfo = ALL_BOXES.find(b => b.key === activeBoxKey) ?? ALL_BOXES[0];
 
   const vial = details?.vial.id === selected ? details.vial : null;
   const vialStability = vial ? evaluateVialStability(vial, {nowMs}) : null;
@@ -261,9 +297,9 @@ function Fridge() {
     <main className={`fr-main ${selected ? 'fr-has-detail' : ''}`}>
       <div className="fr-title">
         <div>
-          <p className="fr-location"><LocateFixed size={15}/>{FRIDGE_ID} · Dual zone (4 °C Racks A–B · −20 °C Rack C) · {simulation ? 'LabTwin simulation' : 'Pilot inventory'}</p>
+          <p className="fr-location"><LocateFixed size={15}/>{FRIDGE_ID} · 4 shelves (S1–S2 4 °C · S3–S4 −20 °C) · 10 boxes (5×5) · {simulation ? 'LabTwin simulation' : 'Pilot inventory'}</p>
           <h1>Antibody fridge</h1>
-          <p className="fr-subtitle">Find a vial, track cumulative RT exposure and freeze-thaw cycles, and quarantine breached stock.</p>
+          <p className="fr-subtitle">Browse shelf → rack → box → 5×5 grid, track cumulative RT exposure and freeze-thaw cycles, and quarantine breached stock.</p>
         </div>
         <div className="fr-heading-actions">
           <button className="fr-scan-desktop" onClick={() => {setScan(!scan); setScanError('');}} aria-expanded={scan}><QrCode size={19}/>Scan vial</button>
@@ -288,29 +324,23 @@ function Fridge() {
         </section>}
         {quarantinedCount > 0 && <div className="fr-alarm-banner" role="alert">
           <span><ShieldAlert size={18}/><strong>{quarantinedCount} {quarantinedCount === 1 ? 'vial' : 'vials'} quarantined</strong> — stability limits exceeded. Checkout is blocked.</span>
-          {filter !== 'quarantine' && <button type="button" onClick={() => setFilter('quarantine')}>View Quarantine</button>}
+          {(effectiveView !== 'list' || filter !== 'quarantine') && <button type="button" onClick={() => {setView('list'); setFilter('quarantine');}}>View Quarantine</button>}
         </div>}
         {quarantinedCount === 0 && warningCount > 0 && <div className="fr-warn-banner" role="status">
           <AlertTriangle size={17}/><span><strong>{warningCount} {warningCount === 1 ? 'vial' : 'vials'}</strong> approaching thermal or freeze-thaw limits.</span>
         </div>}
-        <label className="fr-search"><Search size={20}/><input aria-label="Search antibody inventory" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Antibody, target, vendor, lot, zone, vial or slot"/></label>
-        <div className="fr-toolbar">
-          <div className="fr-filters" role="group" aria-label="Filter inventory">
-            {([
-              ['all', 'All vials'],
-              ['stored', statusLabels.stored],
-              ['checked-out', statusLabels['checked-out']],
-              ['quarantine', `Quarantine${quarantinedCount ? ` (${quarantinedCount})` : ''}`],
-              ['discarded', statusLabels.discarded],
-            ] as const).map(([value, label]) =>
-              <button key={value} className={value === 'quarantine' && quarantinedCount > 0 ? 'fr-quarantine-tab' : undefined} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>,
-            )}
+        <div className="fr-top-controls">
+          <div className="fr-view-toggle" role="group" aria-label="Inventory view">
+            <button type="button" aria-pressed={effectiveView === 'browse'} onClick={() => {setQuery(''); setView('browse');}}><Grid3X3 size={16}/>Browse fridge</button>
+            <button type="button" aria-pressed={effectiveView === 'list'} onClick={() => setView('list')}><List size={16}/>All vials{items ? ` (${items.length})` : ''}</button>
+            <button type="button" className={quarantinedCount > 0 ? 'fr-quarantine-tab' : undefined} aria-pressed={effectiveView === 'list' && filter === 'quarantine'} onClick={() => {setQuery(''); setView('list'); setFilter('quarantine');}}>Quarantine{quarantinedCount ? ` (${quarantinedCount})` : ''}</button>
           </div>
-          <label className="fr-sort">Sort<select value={sort} onChange={event => setSort(event.target.value)}><option value="name">Antibody A–Z</option><option value="volume">Volume: low first</option><option value="slot">Location</option><option value="stability">RT exposure: high first</option></select></label>
+          <label className="fr-search"><Search size={20}/><input aria-label="Search antibody inventory" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search antibody, target, vendor, box, lot or slot"/></label>
         </div>
+
         {showImport && <form className="fr-card fr-import" onSubmit={importInventory}>
           <strong>Import Excel inventory</strong>
-          <p>Use one row per vial and save as CSV. Existing vial IDs and occupied slots are rejected. Supports standard 6-column or extended stability headers.</p>
+          <p>Use the 14-column CSV template with hierarchical slots (e.g. S1-R1-B1-A1). Existing vial IDs and occupied slots are rejected.</p>
           <a href="./fridge-inventory-template.csv" download>Download CSV template</a>
           {actorField}
           <label>Inventory CSV<input type="file" accept=".csv,text/csv" required onChange={event => setFile(event.currentTarget.files?.[0] ?? null)}/></label>
@@ -319,37 +349,138 @@ function Fridge() {
         {!selected && feedback && <p className="fr-feedback" role="status">{feedback}</p>}
         {listError && <p className="fr-error" role="alert">{listError} {!items && <button onClick={refreshList}>Retry</button>}</p>}
         {!items && !listError && <p role="status">Loading inventory…</p>}
-        {visible && <p className="fr-count" role="status">{visible.length} of {items?.length} vials</p>}
-        {visible?.length === 0 && <div className="fr-empty"><PackageOpen size={26}/><strong>{filter === 'quarantine' ? 'No quarantined vials' : 'No matching vials'}</strong><span>{filter === 'quarantine' ? 'All active vials are currently within allowable RT exposure and freeze-thaw limits.' : items?.length ? 'Try a different search or filter.' : 'Import a CSV to add inventory.'}</span></div>}
-        <table className="fr-table">
-          <thead><tr><th scope="col">Antibody / vial</th><th scope="col">Location / stability</th><th scope="col" className="fr-quantity">Remaining</th></tr></thead>
-          <tbody>{visible?.map(({item, stability}) => <tr key={item.id} className={`${item.id === selected ? 'fr-selected-row' : ''} ${stability.quarantined ? 'fr-quarantined-row' : stability.severity === 'warning' && item.status !== 'discarded' ? 'fr-warning-row' : ''}`}>
-            <td><button onClick={() => open(item.id)} disabled={busy} aria-current={item.id === selected ? 'true' : undefined}>
-              <strong>{item.name}</strong>
-              <small>{item.id}{item.vendor ? ` · ${item.vendor}` : ''} · Lot {item.lot} · <span className={`fr-zone-pill ${item.storageTemp === '-20C' ? 'freezer' : 'fridge'}`}>{storageTempShort(item.storageTemp)}</span></small>
-            </button></td>
-            <td>
-              <strong>{item.status === 'stored' ? rackLabel(item.slot) : item.holder ?? '—'}</strong>
-              <small className={stability.quarantined ? 'fr-text-alarm' : stability.severity === 'warning' && item.status !== 'discarded' ? 'fr-text-warn' : ''}>
-                {stabilityStatusText(item, stability)} · RT {formatDuration(stability.effectiveRtSeconds)}/{formatDuration(item.maxRtSeconds)} · {item.maxFreezeThaw === 0 ? (item.freezeThawCycles > 0 ? 'Frozen!' : 'No freeze') : `F/T ${item.freezeThawCycles}/${item.maxFreezeThaw}`}
-              </small>
-            </td>
-            <td className="fr-quantity"><strong>{quantity(item.volume)}</strong><small>{item.assayVolume} µL/assay</small></td>
-          </tr>)}</tbody>
-        </table>
-        <ul className="fr-results">
-          {visible?.map(({item, stability}) => <li key={item.id}>
-            <button className={`fr-result ${stability.quarantined ? 'fr-quarantined-row' : ''}`} onClick={() => open(item.id)} disabled={busy} aria-current={item.id === selected ? 'true' : undefined}>
-              <span className={`fr-vial-icon ${stability.quarantined ? 'quarantined' : item.status}`} aria-hidden="true">{stability.quarantined ? <ShieldAlert size={20}/> : <FlaskConical size={20}/>}</span>
-              <span className="fr-result-name"><strong>{item.name}</strong><small>{item.id}{item.vendor ? ` · ${item.vendor}` : ''} · {storageTempShort(item.storageTemp)} · RT {formatDuration(stability.effectiveRtSeconds)}/{formatDuration(item.maxRtSeconds)}</small></span>
-              <span className="fr-result-location"><strong>{item.status === 'stored' ? rackLabel(item.slot) : item.holder ? `With ${item.holder}` : statusLabels[item.status]}</strong><small>{quantity(item.volume)} · {stabilityStatusText(item, stability)}</small></span>
-            </button>
-          </li>)}
-        </ul>
-        <div className="fr-inventory-footer"><span>4 °C: Racks A, B, D · −20 °C: Racks C, E</span><span>µL · microliters</span></div>
+
+        {items && effectiveView === 'browse' && <div className="fr-browser" aria-label="Fridge shelf, rack, box and grid browser">
+          <div className="fr-shelf-tabs" role="group" aria-label="Shelves">
+            {FRIDGE_TOPOLOGY.map(shelf => {
+              const shelfVials = evaluatedItems?.filter(({item}) => item.status !== 'discarded' && parseSlot(item.slot)?.shelfId === shelf.id) ?? [];
+              const shelfQuarantined = shelfVials.filter(({stability}) => stability.quarantined).length;
+              const shelfWarn = shelfVials.filter(({stability}) => !stability.quarantined && stability.severity === 'warning').length;
+              return <button key={shelf.id} type="button" className={`fr-shelf-tab${shelf.storageTemp === '-20C' ? ' freezer' : ''}`} aria-pressed={activeShelf === shelf.id} onClick={() => selectShelf(shelf.id)}>
+                <span className="fr-shelf-head"><strong>{shelf.id}</strong><em className={`fr-zone-pill ${shelf.storageTemp === '-20C' ? 'freezer' : 'fridge'}`}>{storageTempShort(shelf.storageTemp)}</em></span>
+                <small>{shelf.label}</small>
+                <span className="fr-shelf-meta">{shelfVials.length} vials{shelfQuarantined > 0 ? <strong className="fr-text-alarm"> · {shelfQuarantined} Q</strong> : shelfWarn > 0 ? <strong className="fr-text-warn"> · {shelfWarn} !</strong> : ''}</span>
+              </button>;
+            })}
+          </div>
+
+          <div className="fr-racks">
+            {currentShelfSpec.racks.map(rack => <div key={rack.id} className="fr-rack-group">
+              <div className="fr-rack-heading"><strong>{currentShelfSpec.id} › {rack.id}</strong><span>{rack.label}</span></div>
+              <div className="fr-box-cards">
+                {rack.boxes.map(box => {
+                  const key = `${currentShelfSpec.id}-${rack.id}-${box.id}`;
+                  const boxVials = evaluatedItems?.filter(({item}) => item.status !== 'discarded' && parseSlot(item.slot)?.boxKey === key) ?? [];
+                  const boxStored = boxVials.filter(({item}) => item.status === 'stored').length;
+                  const boxQ = boxVials.filter(({stability}) => stability.quarantined).length;
+                  const boxW = boxVials.filter(({stability}) => !stability.quarantined && stability.severity === 'warning').length;
+                  return <button key={key} type="button" className={`fr-box-card${boxQ > 0 ? ' has-alarm' : boxW > 0 ? ' has-warn' : ''}`} aria-pressed={activeBoxKey === key} onClick={() => setActiveBoxKey(key)}>
+                    <span className="fr-box-card-head"><Box size={15}/><strong>{box.id} · {box.label}</strong></span>
+                    <span className="fr-box-card-meta">
+                      <span>{boxStored} / 25 wells</span>
+                      {box.backup && <em className="fr-tag">Backup</em>}
+                      {boxQ > 0 && <em className="fr-tag alarm">{boxQ} quarantined</em>}
+                      {boxQ === 0 && boxW > 0 && <em className="fr-tag warn">{boxW} warning</em>}
+                    </span>
+                  </button>;
+                })}
+              </div>
+            </div>)}
+          </div>
+
+          <section className="fr-card fr-grid-card" aria-label={`5 by 5 grid for ${currentBoxInfo.boxLabel}`}>
+            <div className="fr-grid-header">
+              <div>
+                <p className="fr-grid-crumb">{FRIDGE_ID} › {currentBoxInfo.shelfId} ({storageTempShort(currentBoxInfo.storageTemp)}) › {currentBoxInfo.rackId} › {currentBoxInfo.boxId}</p>
+                <h2>{currentBoxInfo.boxLabel}</h2>
+              </div>
+              <span className="fr-grid-legend">
+                <span><i className="dot stored"/>Stored</span>
+                <span><i className="dot out"/>Out</span>
+                <span><i className="dot warn"/>Warn</span>
+                <span><i className="dot alarm"/>Quarantine</span>
+              </span>
+            </div>
+            <div className="fr-well-grid">
+              <span className="fr-grid-corner" aria-hidden="true"/>
+              {BOX_COLS.map(col => <span key={col} className="fr-grid-col-head" aria-hidden="true">{col}</span>)}
+              {BOX_ROWS.map(row => <div key={row} className="fr-well-row">
+                <span className="fr-grid-row-head" aria-hidden="true">{row}</span>
+                {BOX_COLS.map(col => {
+                  const cellSlot = `${currentBoxInfo.key}-${row}${col}`;
+                  const entry = slotMap.get(cellSlot);
+                  const stateClass = !entry ? 'empty' :
+                    entry.stability.quarantined ? 'quarantined' :
+                    entry.item.status === 'checked-out' ? 'checked-out' :
+                    entry.stability.severity === 'warning' ? 'warning' : 'stored';
+                  return <button
+                    key={cellSlot}
+                    type="button"
+                    disabled={!entry}
+                    className={`fr-well ${stateClass}${entry?.item.id === selected ? ' selected' : ''}`}
+                    aria-label={entry ? `${row}${col}: ${entry.item.id}, ${entry.item.name}, ${stabilityStatusText(entry.item, entry.stability)}` : `${row}${col}: Empty well`}
+                    aria-current={entry?.item.id === selected ? 'true' : undefined}
+                    onClick={() => entry && open(entry.item.id)}
+                  >
+                    <span className="fr-well-coord">{row}{col}</span>
+                    {entry ? <>
+                      <strong>{entry.item.target}</strong>
+                      <small>{entry.item.id}</small>
+                    </> : <small>Empty</small>}
+                  </button>;
+                })}
+              </div>)}
+            </div>
+          </section>
+        </div>}
+
+        {items && effectiveView === 'list' && <>
+          <div className="fr-toolbar">
+            <div className="fr-filters" role="group" aria-label="Filter inventory">
+              {([
+                ['all', 'All vials'],
+                ['stored', statusLabels.stored],
+                ['checked-out', statusLabels['checked-out']],
+                ['quarantine', `Quarantine${quarantinedCount ? ` (${quarantinedCount})` : ''}`],
+                ['discarded', statusLabels.discarded],
+              ] as const).map(([value, label]) =>
+                <button key={value} className={value === 'quarantine' && quarantinedCount > 0 ? 'fr-quarantine-tab' : undefined} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>,
+              )}
+            </div>
+            <label className="fr-sort">Sort<select value={sort} onChange={event => setSort(event.target.value)}><option value="name">Antibody A–Z</option><option value="volume">Volume: low first</option><option value="slot">Location</option><option value="stability">RT exposure: high first</option></select></label>
+          </div>
+          {visible && <p className="fr-count" role="status">{visible.length} of {items.length} vials</p>}
+          {visible?.length === 0 && <div className="fr-empty"><PackageOpen size={26}/><strong>{filter === 'quarantine' ? 'No quarantined vials' : 'No matching vials'}</strong><span>{filter === 'quarantine' ? 'All active vials are currently within allowable RT exposure and freeze-thaw limits.' : items.length ? 'Try a different search or filter.' : 'Import a CSV to add inventory.'}</span></div>}
+          <table className="fr-table">
+            <thead><tr><th scope="col">Antibody / vial</th><th scope="col">Location / stability</th><th scope="col" className="fr-quantity">Remaining</th></tr></thead>
+            <tbody>{visible?.map(({item, stability}) => <tr key={item.id} className={`${item.id === selected ? 'fr-selected-row' : ''} ${stability.quarantined ? 'fr-quarantined-row' : stability.severity === 'warning' && item.status !== 'discarded' ? 'fr-warning-row' : ''}`}>
+              <td><button onClick={() => open(item.id)} disabled={busy} aria-current={item.id === selected ? 'true' : undefined}>
+                <strong>{item.name}</strong>
+                <small>{item.id}{item.vendor ? ` · ${item.vendor}` : ''} · Lot {item.lot} · <span className={`fr-zone-pill ${item.storageTemp === '-20C' ? 'freezer' : 'fridge'}`}>{storageTempShort(item.storageTemp)}</span></small>
+              </button></td>
+              <td>
+                <strong>{item.status === 'stored' ? formatSlotShort(item.slot) : item.holder ?? '—'}</strong>
+                <small className={stability.quarantined ? 'fr-text-alarm' : stability.severity === 'warning' && item.status !== 'discarded' ? 'fr-text-warn' : ''}>
+                  {stabilityStatusText(item, stability)} · RT {formatDuration(stability.effectiveRtSeconds)}/{formatDuration(item.maxRtSeconds)} · {item.maxFreezeThaw === 0 ? (item.freezeThawCycles > 0 ? 'Frozen!' : 'No freeze') : `F/T ${item.freezeThawCycles}/${item.maxFreezeThaw}`}
+                </small>
+              </td>
+              <td className="fr-quantity"><strong>{quantity(item.volume)}</strong><small>{item.assayVolume} µL/assay</small></td>
+            </tr>)}</tbody>
+          </table>
+          <ul className="fr-results">
+            {visible?.map(({item, stability}) => <li key={item.id}>
+              <button className={`fr-result ${stability.quarantined ? 'fr-quarantined-row' : ''}`} onClick={() => open(item.id)} disabled={busy} aria-current={item.id === selected ? 'true' : undefined}>
+                <span className={`fr-vial-icon ${stability.quarantined ? 'quarantined' : item.status}`} aria-hidden="true">{stability.quarantined ? <ShieldAlert size={20}/> : <FlaskConical size={20}/>}</span>
+                <span className="fr-result-name"><strong>{item.name}</strong><small>{item.id}{item.vendor ? ` · ${item.vendor}` : ''} · {storageTempShort(item.storageTemp)} · RT {formatDuration(stability.effectiveRtSeconds)}/{formatDuration(item.maxRtSeconds)}</small></span>
+                <span className="fr-result-location"><strong>{item.status === 'stored' ? formatSlotShort(item.slot) : item.holder ? `With ${item.holder}` : statusLabels[item.status]}</strong><small>{quantity(item.volume)} · {stabilityStatusText(item, stability)}</small></span>
+              </button>
+            </li>)}
+          </ul>
+        </>}
+        <div className="fr-inventory-footer"><span>4 °C: S1–S2 (6 boxes) · −20 °C: S3–S4 (4 boxes) · 5×5 grids</span><span>µL · microliters</span></div>
         <div className="fr-mobile-scan"><button className="fr-primary" onClick={() => {setScan(!scan); setScanError(''); window.scrollTo({top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});}} aria-expanded={scan}><QrCode size={20}/>Scan vial</button></div>
       </section>
-      {!selected && <aside className="fr-detail-placeholder"><FlaskConical size={28}/><h2>Select a vial</h2><p>View its storage zone, cumulative room-temperature exposure, freeze-thaw count, and custody history.</p></aside>}
+      {!selected && <aside className="fr-detail-placeholder"><FlaskConical size={28}/><h2>Select a vial</h2><p>Pick any occupied well in the 5×5 box grid or list to inspect thermal stability, vendor, and custody history.</p></aside>}
       {selected && <section className="fr-detail" aria-label="Vial details">
         <button className="fr-back" onClick={() => open('')} disabled={busy}><ArrowLeft size={17}/>Inventory</button>
         {!vial && !detailError && <p role="status">Loading {selected}…</p>}
@@ -365,7 +496,7 @@ function Fridge() {
           </div>
           <div className="fr-facts">
             <div><span>Remaining</span><strong>{quantity(vial.volume)}</strong><small className="fr-fact-sub">of {quantity(vial.initialVolume)} · {vial.assayVolume} µL/assay</small></div>
-            <div><span>{vial.status === 'stored' ? 'Location' : 'Custody'}</span><strong>{vial.status === 'stored' ? `${FRIDGE_ID} · ${rackLabel(vial.slot)}` : vial.holder ?? 'Discarded'}</strong></div>
+            <div><span>{vial.status === 'stored' ? 'Location' : 'Custody'}</span><strong>{vial.status === 'stored' ? formatSlotBreadcrumb(vial.slot) : vial.holder ?? 'Discarded'}</strong>{vial.status === 'stored' && <small className="fr-fact-sub">{FRIDGE_ID} · {vial.slot}</small>}</div>
           </div>
 
           <section className={`fr-stability-card ${vialStability.quarantined ? 'alarm' : vialStability.severity === 'warning' && vial.status !== 'discarded' ? 'warning' : ''}`} aria-label="Thermal stability">
@@ -406,7 +537,7 @@ function Fridge() {
             {pendingTask.action === 'return' && <span>Vial placed in slot {pendingTask.slot}.</span>}
             {run?.submitted.includes(pendingTask.id) ? <p className="fr-feedback" role="status">Waiting for LabTwin to record the action…</p> :
               pendingTask.rejection ? <><p className="fr-error">{pendingTask.rejection}</p><button disabled={busy} onClick={() => confirmTask(pendingTask)}>Log rejected action</button></> :
-              <ActionForm key={run?.runId + ':' + pendingTask.id} action={pendingTask.action} slot={vial.slot} volume={vial.volume} suggestedAmount={pendingTask.amount ?? vial.assayVolume} storageTemp={vial.storageTemp} maxFreezeThaw={vial.maxFreezeThaw} quarantined={vialStability.quarantined} busy={busy} onSubmit={input => confirmTask(pendingTask, input)}/>}
+              <ActionForm key={run?.runId + ':' + pendingTask.id} action={pendingTask.action} slot={vial.slot} vialId={vial.id} volume={vial.volume} suggestedAmount={pendingTask.amount ?? vial.assayVolume} storageTemp={vial.storageTemp} maxFreezeThaw={vial.maxFreezeThaw} quarantined={vialStability.quarantined} occupiedSlots={occupiedSlots} busy={busy} onSubmit={input => confirmTask(pendingTask, input)}/>}
           </section>}
 
           {availableActions.length > 0 && <div className="fr-vial-actions">
@@ -415,7 +546,7 @@ function Fridge() {
             {availableActions.length > 1 && <div className="fr-filters" role="group" aria-label="Vial action">
               {availableActions.map(value => <button key={value} aria-pressed={displayAction === value} onClick={() => {setAction(value); setDetailError('');}} disabled={busy}>{actionLabels[value]}</button>)}
             </div>}
-            {displayAction && availableActions.includes(displayAction) && <ActionForm key={`${vial.id}-${displayAction}-${formVersion}`} action={displayAction} slot={vial.slot} volume={vial.volume} suggestedAmount={vial.assayVolume} storageTemp={vial.storageTemp} maxFreezeThaw={vial.maxFreezeThaw} quarantined={vialStability.quarantined} onSubmit={input => record(displayAction, input)} busy={busy}/>}
+            {displayAction && availableActions.includes(displayAction) && <ActionForm key={`${vial.id}-${displayAction}-${formVersion}`} action={displayAction} slot={vial.slot} vialId={vial.id} volume={vial.volume} suggestedAmount={vial.assayVolume} storageTemp={vial.storageTemp} maxFreezeThaw={vial.maxFreezeThaw} quarantined={vialStability.quarantined} occupiedSlots={occupiedSlots} onSubmit={input => record(displayAction, input)} busy={busy}/>}
           </div>}
 
           {feedback && <p className="fr-feedback" role="status">{feedback}</p>}

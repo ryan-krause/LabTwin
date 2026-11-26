@@ -1,5 +1,7 @@
 export const FRIDGE_ID = 'FRIDGE-01';
-export const SLOT_PATTERN = /^[A-Z][1-9][0-9]?$/;
+export const BOX_ROWS = ['A', 'B', 'C', 'D', 'E'] as const;
+export const BOX_COLS = [1, 2, 3, 4, 5] as const;
+export const SLOT_PATTERN = /^S[1-9][0-9]?-R[1-9][0-9]?-B[1-9][0-9]?-[A-E][1-5]$/;
 export const VIAL_PATTERN = /^[A-Z0-9][A-Z0-9-]{0,39}$/;
 
 export type VialStatus = 'stored' | 'checked-out' | 'discarded';
@@ -17,10 +19,199 @@ export type StabilityAlertCode =
 
 export const DEFAULT_RT_WARNING_FRACTION = 0.75;
 export const DEFAULT_PILOT_THAW_SECONDS = 300;
-export const FREEZER_RACKS = new Set(['C', 'E']);
+
+export interface BoxSpec {
+  id: string;
+  label: string;
+  lightProtected: boolean;
+  backup: boolean;
+}
+
+export interface RackSpec {
+  id: string;
+  label: string;
+  boxes: BoxSpec[];
+}
+
+export interface ShelfSpec {
+  id: string;
+  label: string;
+  storageTemp: StorageTemp;
+  racks: RackSpec[];
+}
+
+export interface FridgeBoxInfo {
+  key: string;
+  shelfId: string;
+  shelfLabel: string;
+  storageTemp: StorageTemp;
+  rackId: string;
+  rackLabel: string;
+  boxId: string;
+  boxLabel: string;
+  lightProtected: boolean;
+  backup: boolean;
+}
+
+export interface ParsedSlot {
+  fridgeId: string;
+  slot: string;
+  shelfId: string;
+  shelfLabel: string;
+  storageTemp: StorageTemp;
+  rackId: string;
+  rackLabel: string;
+  boxId: string;
+  boxLabel: string;
+  boxKey: string;
+  grid: string;
+  row: (typeof BOX_ROWS)[number];
+  col: (typeof BOX_COLS)[number];
+  backup: boolean;
+}
+
+export const FRIDGE_TOPOLOGY: ShelfSpec[] = [
+  {
+    id: 'S1',
+    label: 'Eye-level · Flow panels',
+    storageTemp: '4C',
+    racks: [
+      {
+        id: 'R1',
+        label: 'Flow — T/B Lineage',
+        boxes: [
+          {id: 'B1', label: 'T-Cell Surface', lightProtected: true, backup: false},
+          {id: 'B2', label: 'B-Cell & Myeloid', lightProtected: true, backup: false},
+        ],
+      },
+      {
+        id: 'R2',
+        label: 'Flow — Activation & Checkpoint',
+        boxes: [
+          {id: 'B1', label: 'Checkpoint & Exhaustion', lightProtected: true, backup: false},
+        ],
+      },
+    ],
+  },
+  {
+    id: 'S2',
+    label: 'Mid · Microscopy, controls & backups',
+    storageTemp: '4C',
+    racks: [
+      {
+        id: 'R1',
+        label: 'Microscopy & Controls',
+        boxes: [
+          {id: 'B1', label: 'IF & Secondaries', lightProtected: true, backup: false},
+          {id: 'B2', label: 'Isotypes & Fc Block', lightProtected: true, backup: false},
+        ],
+      },
+      {
+        id: 'R2',
+        label: '4 °C Backup Stock',
+        boxes: [
+          {id: 'B1', label: 'Unopened 4 °C Backups', lightProtected: true, backup: true},
+        ],
+      },
+    ],
+  },
+  {
+    id: 'S3',
+    label: 'Upper freezer · Plate assay & ELISA',
+    storageTemp: '-20C',
+    racks: [
+      {
+        id: 'R1',
+        label: 'Plate Assay & ELISA',
+        boxes: [
+          {id: 'B1', label: 'Functional / Capture IgG', lightProtected: false, backup: false},
+          {id: 'B2', label: 'ELISA / Cytokine Pairs', lightProtected: false, backup: false},
+        ],
+      },
+    ],
+  },
+  {
+    id: 'S4',
+    label: 'Lower freezer · Aliquots & backups',
+    storageTemp: '-20C',
+    racks: [
+      {
+        id: 'R1',
+        label: 'Master Aliquots & Backups',
+        boxes: [
+          {id: 'B1', label: 'Carrier-Free Aliquots', lightProtected: false, backup: false},
+          {id: 'B2', label: 'Unopened −20 °C Backups', lightProtected: false, backup: true},
+        ],
+      },
+    ],
+  },
+];
+
+export const ALL_BOXES: FridgeBoxInfo[] = FRIDGE_TOPOLOGY.flatMap(shelf =>
+  shelf.racks.flatMap(rack =>
+    rack.boxes.map(box => ({
+      key: `${shelf.id}-${rack.id}-${box.id}`,
+      shelfId: shelf.id,
+      shelfLabel: shelf.label,
+      storageTemp: shelf.storageTemp,
+      rackId: rack.id,
+      rackLabel: rack.label,
+      boxId: box.id,
+      boxLabel: box.label,
+      lightProtected: box.lightProtected,
+      backup: box.backup,
+    })),
+  ),
+);
+
+const BOX_BY_KEY = new Map(ALL_BOXES.map(box => [box.key, box]));
+
+export function boxSlots(boxKey: string): string[] {
+  const slots: string[] = [];
+  for (const row of BOX_ROWS) {
+    for (const col of BOX_COLS) {
+      slots.push(`${boxKey}-${row}${col}`);
+    }
+  }
+  return slots;
+}
+
+export const STORAGE_SLOTS: string[] = ALL_BOXES.flatMap(box => boxSlots(box.key));
+const VALID_SLOT_SET = new Set(STORAGE_SLOTS);
+
+export function isValidSlot(slot: string): boolean {
+  return VALID_SLOT_SET.has(slot.trim().toUpperCase());
+}
+
+export function parseSlot(raw: string): ParsedSlot | null {
+  const slot = raw.trim().toUpperCase();
+  if (!SLOT_PATTERN.test(slot)) return null;
+  const [shelfId, rackId, boxId, grid] = slot.split('-');
+  const boxKey = `${shelfId}-${rackId}-${boxId}`;
+  const info = BOX_BY_KEY.get(boxKey);
+  if (!info) return null;
+  const row = grid[0] as (typeof BOX_ROWS)[number];
+  const col = Number(grid.slice(1)) as (typeof BOX_COLS)[number];
+  return {
+    fridgeId: FRIDGE_ID,
+    slot,
+    shelfId: info.shelfId,
+    shelfLabel: info.shelfLabel,
+    storageTemp: info.storageTemp,
+    rackId: info.rackId,
+    rackLabel: info.rackLabel,
+    boxId: info.boxId,
+    boxLabel: info.boxLabel,
+    boxKey,
+    grid,
+    row,
+    col,
+    backup: info.backup,
+  };
+}
 
 export function slotStorageTemp(slot: string): StorageTemp {
-  return FREEZER_RACKS.has(slot.trim().toUpperCase()[0] ?? '') ? '-20C' : '4C';
+  return parseSlot(slot)?.storageTemp ?? '4C';
 }
 
 export function storageTempLabel(temp: StorageTemp): string {
@@ -29,6 +220,18 @@ export function storageTempLabel(temp: StorageTemp): string {
 
 export function storageTempShort(temp: StorageTemp): string {
   return temp === '-20C' ? '−20 °C' : '4 °C';
+}
+
+export function formatSlotBreadcrumb(slot: string): string {
+  const parsed = parseSlot(slot);
+  if (!parsed) return slot;
+  return `${parsed.shelfId} › ${parsed.rackId} › ${parsed.boxId} (${parsed.boxLabel}) › ${parsed.grid}`;
+}
+
+export function formatSlotShort(slot: string): string {
+  const parsed = parseSlot(slot);
+  if (!parsed) return slot;
+  return `${parsed.boxKey} · ${parsed.grid} (${storageTempShort(parsed.storageTemp)})`;
 }
 
 export const formatLabels: Record<ReagentFormat, string> = {
@@ -194,24 +397,124 @@ export const statusLabels: Record<VialStatus, string> = {
   stored: 'In fridge', 'checked-out': 'Checked out', discarded: 'Discarded',
 };
 
+interface DemoVialSpec {
+  id: string;
+  name: string;
+  target: string;
+  vendor: string;
+  lot: string;
+  slot: string;
+  format: ReagentFormat;
+  storageTemp: StorageTemp;
+  volume: number;
+  assayVolume: number;
+  maxRtHours: number;
+  maxFreezeThaw: number;
+}
+
 export function createDemoInventory(): VialRecord[] {
-  const specs: Array<{
-    id: string; name: string; target: string; vendor: string; lot: string; slot: string;
-    format: ReagentFormat; storageTemp: StorageTemp; volume: number; assayVolume: number;
-    maxRtHours: number; maxFreezeThaw: number;
-  }> = [
-    // Rack A (4 °C): Tandem fluorochrome conjugates — DO NOT FREEZE, strict 8h cumulative RT
-    {id: 'AB-001', name: 'Anti-CD3 PE-Cy7', target: 'CD3', vendor: 'BioLegend', lot: 'LT-240', slot: 'A1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
-    {id: 'AB-002', name: 'Anti-CD19 APC-Cy7', target: 'CD19', vendor: 'BD Biosciences', lot: 'LT-241', slot: 'A2', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
-    {id: 'AB-003', name: 'Anti-CD4 PE-Cy7', target: 'CD4', vendor: 'Thermo Fisher (eBioscience)', lot: 'LT-242', slot: 'A3', format: 'tandem-conjugate', storageTemp: '4C', volume: 125, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
-    // Rack B (4 °C): Standard fluorochrome conjugates — DO NOT FREEZE, 24h cumulative RT
-    {id: 'AB-004', name: 'Anti-CD3 FITC', target: 'CD3', vendor: 'BioLegend', lot: 'LT-243', slot: 'B1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
-    {id: 'AB-005', name: 'Anti-CD19 APC', target: 'CD19', vendor: 'Miltenyi Biotec', lot: 'LT-244', slot: 'B2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
-    {id: 'AB-006', name: 'Anti-CD4 FITC', target: 'CD4', vendor: 'BD Biosciences', lot: 'LT-245', slot: 'B3', format: 'conjugate', storageTemp: '4C', volume: 2000, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 0},
-    // Rack C (−20 °C): Purified functional-grade stocks — freeze-thaw tracked
-    {id: 'AB-007', name: 'Anti-CD3 Purified', target: 'CD3', vendor: 'Bio X Cell', lot: 'LT-246', slot: 'C1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 200, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
-    {id: 'AB-008', name: 'Anti-CD19 Purified', target: 'CD19', vendor: 'Abcam', lot: 'LT-247', slot: 'C2', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 25, maxRtHours: 24, maxFreezeThaw: 5},
-    {id: 'AB-009', name: 'Anti-CD4 Purified', target: 'CD4', vendor: 'R&D Systems', lot: 'LT-248', slot: 'C3', format: 'purified', storageTemp: '-20C', volume: 200, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 5},
+  const specs: DemoVialSpec[] = [
+    // ── Core 9 workflow vials (AB-001 through AB-009) ────────────────────────────
+    {id: 'AB-001', name: 'Anti-CD3 PE-Cy7', target: 'CD3', vendor: 'BioLegend', lot: 'LT-240', slot: 'S1-R1-B1-A1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-002', name: 'Anti-CD19 APC-Cy7', target: 'CD19', vendor: 'BD Biosciences', lot: 'LT-241', slot: 'S1-R1-B2-A1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-003', name: 'Anti-CD4 PE-Cy7', target: 'CD4', vendor: 'Thermo Fisher (eBioscience)', lot: 'LT-242', slot: 'S1-R1-B1-B1', format: 'tandem-conjugate', storageTemp: '4C', volume: 125, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-004', name: 'Anti-CD3 FITC', target: 'CD3', vendor: 'BioLegend', lot: 'LT-243', slot: 'S1-R1-B1-A2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-005', name: 'Anti-CD19 APC', target: 'CD19', vendor: 'Miltenyi Biotec', lot: 'LT-244', slot: 'S1-R1-B2-A2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-006', name: 'Anti-CD4 FITC', target: 'CD4', vendor: 'BD Biosciences', lot: 'LT-245', slot: 'S1-R1-B1-B2', format: 'conjugate', storageTemp: '4C', volume: 2000, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-007', name: 'Anti-CD3 Purified (OKT3)', target: 'CD3', vendor: 'Bio X Cell', lot: 'LT-246', slot: 'S3-R1-B1-A1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 200, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-008', name: 'Anti-CD19 Purified', target: 'CD19', vendor: 'Abcam', lot: 'LT-247', slot: 'S3-R1-B1-A2', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 25, maxRtHours: 24, maxFreezeThaw: 5},
+    {id: 'AB-009', name: 'Anti-CD4 Purified', target: 'CD4', vendor: 'R&D Systems', lot: 'LT-248', slot: 'S3-R1-B1-A3', format: 'purified', storageTemp: '-20C', volume: 200, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 5},
+
+    // ── S1-R1-B1: T-Cell Surface (4 °C) — remaining 8 of 12 vials ────────────────
+    {id: 'AB-010', name: 'Anti-CD3 APC', target: 'CD3', vendor: 'BioLegend', lot: 'LT-249', slot: 'S1-R1-B1-A3', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-011', name: 'Anti-CD3 BV421', target: 'CD3', vendor: 'BD Biosciences', lot: 'LT-250', slot: 'S1-R1-B1-A4', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 16, maxFreezeThaw: 0},
+    {id: 'AB-012', name: 'Anti-CD4 BV605', target: 'CD4', vendor: 'BioLegend', lot: 'LT-251', slot: 'S1-R1-B1-B3', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-013', name: 'Anti-CD8a APC', target: 'CD8a', vendor: 'BioLegend', lot: 'LT-252', slot: 'S1-R1-B1-C1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-014', name: 'Anti-CD8a PE', target: 'CD8a', vendor: 'BD Biosciences', lot: 'LT-253', slot: 'S1-R1-B1-C2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-015', name: 'Anti-CD8a PerCP-Cy5.5', target: 'CD8a', vendor: 'Thermo Fisher (eBioscience)', lot: 'LT-254', slot: 'S1-R1-B1-C3', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-016', name: 'Anti-CD45 BV510', target: 'CD45', vendor: 'BioLegend', lot: 'LT-255', slot: 'S1-R1-B1-D1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 16, maxFreezeThaw: 0},
+    {id: 'AB-017', name: 'Anti-CD25 PE', target: 'CD25', vendor: 'BD Biosciences', lot: 'LT-256', slot: 'S1-R1-B1-D2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+
+    // ── S1-R1-B2: B-Cell & Myeloid (4 °C) — remaining 8 of 10 vials ──────────────
+    {id: 'AB-018', name: 'Anti-CD19 PE', target: 'CD19', vendor: 'BioLegend', lot: 'LT-257', slot: 'S1-R1-B2-A3', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-019', name: 'Anti-CD19 FITC', target: 'CD19', vendor: 'BD Biosciences', lot: 'LT-258', slot: 'S1-R1-B2-A4', format: 'conjugate', storageTemp: '4C', volume: 1000, assayVolume: 10, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-020', name: 'Anti-CD20 BV421', target: 'CD20', vendor: 'BioLegend', lot: 'LT-259', slot: 'S1-R1-B2-B1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 16, maxFreezeThaw: 0},
+    {id: 'AB-021', name: 'Anti-CD14 FITC', target: 'CD14', vendor: 'BD Biosciences', lot: 'LT-260', slot: 'S1-R1-B2-B2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-022', name: 'Anti-CD11b PE-Cy7', target: 'CD11b', vendor: 'Thermo Fisher (eBioscience)', lot: 'LT-261', slot: 'S1-R1-B2-C1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-023', name: 'Anti-CD56 PE', target: 'CD56', vendor: 'Miltenyi Biotec', lot: 'LT-262', slot: 'S1-R1-B2-C2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-024', name: 'Anti-HLA-DR PerCP-Cy5.5', target: 'HLA-DR', vendor: 'BioLegend', lot: 'LT-263', slot: 'S1-R1-B2-D1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-025', name: 'Anti-CD11c APC', target: 'CD11c', vendor: 'BD Biosciences', lot: 'LT-264', slot: 'S1-R1-B2-D2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+
+    // ── S1-R2-B1: Checkpoint & Exhaustion (4 °C) — 8 vials ───────────────────────
+    {id: 'AB-026', name: 'Anti-PD-1 PE-Cy7', target: 'PD-1', vendor: 'BioLegend', lot: 'LT-265', slot: 'S1-R2-B1-A1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-027', name: 'Anti-PD-1 BV421', target: 'PD-1', vendor: 'BD Biosciences', lot: 'LT-266', slot: 'S1-R2-B1-A2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 16, maxFreezeThaw: 0},
+    {id: 'AB-028', name: 'Anti-CTLA-4 PE', target: 'CTLA-4', vendor: 'BioLegend', lot: 'LT-267', slot: 'S1-R2-B1-B1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-029', name: 'Anti-LAG-3 APC', target: 'LAG-3', vendor: 'Thermo Fisher (eBioscience)', lot: 'LT-268', slot: 'S1-R2-B1-B2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-030', name: 'Anti-TIM-3 BV605', target: 'TIM-3', vendor: 'BioLegend', lot: 'LT-269', slot: 'S1-R2-B1-C1', format: 'tandem-conjugate', storageTemp: '4C', volume: 250, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-031', name: 'Anti-CD69 FITC', target: 'CD69', vendor: 'BD Biosciences', lot: 'LT-270', slot: 'S1-R2-B1-C2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-032', name: 'Anti-CD127 PE-Cy7', target: 'CD127', vendor: 'BioLegend', lot: 'LT-271', slot: 'S1-R2-B1-D1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-033', name: 'Anti-Ki-67 Alexa Fluor 647', target: 'Ki-67', vendor: 'Cell Signaling Technology', lot: 'LT-272', slot: 'S1-R2-B1-D2', format: 'conjugate', storageTemp: '4C', volume: 100, assayVolume: 2, maxRtHours: 24, maxFreezeThaw: 0},
+
+    // ── S2-R1-B1: IF & Secondaries (4 °C) — 8 vials ──────────────────────────────
+    {id: 'AB-034', name: 'Goat Anti-Mouse IgG AF488', target: 'Mouse IgG', vendor: 'Thermo Fisher (Invitrogen)', lot: 'LT-273', slot: 'S2-R1-B1-A1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-035', name: 'Goat Anti-Mouse IgG AF594', target: 'Mouse IgG', vendor: 'Thermo Fisher (Invitrogen)', lot: 'LT-274', slot: 'S2-R1-B1-A2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-036', name: 'Goat Anti-Mouse IgG AF647', target: 'Mouse IgG', vendor: 'Thermo Fisher (Invitrogen)', lot: 'LT-275', slot: 'S2-R1-B1-A3', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-037', name: 'Goat Anti-Rabbit IgG AF488', target: 'Rabbit IgG', vendor: 'Abcam', lot: 'LT-276', slot: 'S2-R1-B1-B1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-038', name: 'Goat Anti-Rabbit IgG AF594', target: 'Rabbit IgG', vendor: 'Abcam', lot: 'LT-277', slot: 'S2-R1-B1-B2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-039', name: 'Anti-CD3 Alexa Fluor 488', target: 'CD3', vendor: 'Cell Signaling Technology', lot: 'LT-278', slot: 'S2-R1-B1-C1', format: 'conjugate', storageTemp: '4C', volume: 100, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-040', name: 'Anti-CD4 Alexa Fluor 647', target: 'CD4', vendor: 'Abcam', lot: 'LT-279', slot: 'S2-R1-B1-C2', format: 'conjugate', storageTemp: '4C', volume: 100, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-041', name: 'Anti-CD19 Alexa Fluor 594', target: 'CD19', vendor: 'BioLegend', lot: 'LT-280', slot: 'S2-R1-B1-C3', format: 'conjugate', storageTemp: '4C', volume: 100, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+
+    // ── S2-R1-B2: Isotypes & Fc Block (4 °C) — 8 vials ───────────────────────────
+    {id: 'AB-042', name: 'Mouse IgG1κ Isotype FITC', target: 'Isotype', vendor: 'BioLegend', lot: 'LT-281', slot: 'S2-R1-B2-A1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-043', name: 'Mouse IgG1κ Isotype PE', target: 'Isotype', vendor: 'BioLegend', lot: 'LT-282', slot: 'S2-R1-B2-A2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-044', name: 'Mouse IgG1κ Isotype PE-Cy7', target: 'Isotype', vendor: 'BD Biosciences', lot: 'LT-283', slot: 'S2-R1-B2-A3', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-045', name: 'Mouse IgG1κ Isotype APC', target: 'Isotype', vendor: 'BioLegend', lot: 'LT-284', slot: 'S2-R1-B2-B1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-046', name: 'Mouse IgG1κ Isotype APC-Cy7', target: 'Isotype', vendor: 'BD Biosciences', lot: 'LT-285', slot: 'S2-R1-B2-B2', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-047', name: 'Mouse IgG2aκ Isotype BV421', target: 'Isotype', vendor: 'BioLegend', lot: 'LT-286', slot: 'S2-R1-B2-B3', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 16, maxFreezeThaw: 0},
+    {id: 'AB-048', name: 'Rat IgG2b Isotype PE', target: 'Isotype', vendor: 'Thermo Fisher (eBioscience)', lot: 'LT-287', slot: 'S2-R1-B2-C1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-049', name: 'Human TruStain FcX (Fc Block)', target: 'Fc Block', vendor: 'BioLegend', lot: 'LT-288', slot: 'S2-R1-B2-C2', format: 'conjugate', storageTemp: '4C', volume: 1000, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+
+    // ── S2-R2-B1: Unopened 4 °C Backups — 8 vials ────────────────────────────────
+    {id: 'AB-050', name: 'Anti-CD3 PE-Cy7 (Backup)', target: 'CD3', vendor: 'BioLegend', lot: 'LT-301', slot: 'S2-R2-B1-A1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-051', name: 'Anti-CD3 FITC (Backup)', target: 'CD3', vendor: 'BioLegend', lot: 'LT-302', slot: 'S2-R2-B1-A2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-052', name: 'Anti-CD4 PE-Cy7 (Backup)', target: 'CD4', vendor: 'Thermo Fisher (eBioscience)', lot: 'LT-303', slot: 'S2-R2-B1-B1', format: 'tandem-conjugate', storageTemp: '4C', volume: 125, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-053', name: 'Anti-CD4 FITC (Backup)', target: 'CD4', vendor: 'BD Biosciences', lot: 'LT-304', slot: 'S2-R2-B1-B2', format: 'conjugate', storageTemp: '4C', volume: 2000, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-054', name: 'Anti-CD19 APC-Cy7 (Backup)', target: 'CD19', vendor: 'BD Biosciences', lot: 'LT-305', slot: 'S2-R2-B1-C1', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+    {id: 'AB-055', name: 'Anti-CD19 APC (Backup)', target: 'CD19', vendor: 'Miltenyi Biotec', lot: 'LT-306', slot: 'S2-R2-B1-C2', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-056', name: 'Anti-CD8a APC (Backup)', target: 'CD8a', vendor: 'BioLegend', lot: 'LT-307', slot: 'S2-R2-B1-D1', format: 'conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 24, maxFreezeThaw: 0},
+    {id: 'AB-057', name: 'Anti-PD-1 PE-Cy7 (Backup)', target: 'PD-1', vendor: 'BioLegend', lot: 'LT-308', slot: 'S2-R2-B1-D2', format: 'tandem-conjugate', storageTemp: '4C', volume: 500, assayVolume: 5, maxRtHours: 8, maxFreezeThaw: 0},
+
+    // ── S3-R1-B1: Functional / Capture IgG (−20 °C) — remaining 5 of 8 vials ────
+    {id: 'AB-058', name: 'Anti-CD28 Purified (CD28.2)', target: 'CD28', vendor: 'BioLegend', lot: 'LT-310', slot: 'S3-R1-B1-B1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-059', name: 'Anti-PD-L1 Purified (10F.9G2)', target: 'PD-L1', vendor: 'Bio X Cell', lot: 'LT-311', slot: 'S3-R1-B1-B2', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 25, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-060', name: 'Anti-CD8a Purified (OKT8)', target: 'CD8a', vendor: 'Bio X Cell', lot: 'LT-312', slot: 'S3-R1-B1-B3', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-061', name: 'Anti-CTLA-4 Purified (Ipilimumab biosim)', target: 'CTLA-4', vendor: 'Bio X Cell', lot: 'LT-313', slot: 'S3-R1-B1-C1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 250, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-062', name: 'Anti-CD20 Purified', target: 'CD20', vendor: 'BioLegend', lot: 'LT-314', slot: 'S3-R1-B1-C2', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 25, maxRtHours: 24, maxFreezeThaw: 5},
+
+    // ── S3-R1-B2: ELISA / Cytokine Pairs (−20 °C) — 6 vials ──────────────────────
+    {id: 'AB-063', name: 'Anti-IFN-γ Capture IgG', target: 'IFN-γ', vendor: 'R&D Systems', lot: 'LT-320', slot: 'S3-R1-B2-A1', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 5},
+    {id: 'AB-064', name: 'Anti-IFN-γ Detection Biotin', target: 'IFN-γ', vendor: 'R&D Systems', lot: 'LT-321', slot: 'S3-R1-B2-A2', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 5},
+    {id: 'AB-065', name: 'Anti-TNF-α Capture IgG', target: 'TNF-α', vendor: 'BioLegend', lot: 'LT-322', slot: 'S3-R1-B2-B1', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 5},
+    {id: 'AB-066', name: 'Anti-TNF-α Detection Biotin', target: 'TNF-α', vendor: 'BioLegend', lot: 'LT-323', slot: 'S3-R1-B2-B2', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 5},
+    {id: 'AB-067', name: 'Anti-IL-2 Purified', target: 'IL-2', vendor: 'Abcam', lot: 'LT-324', slot: 'S3-R1-B2-C1', format: 'purified', storageTemp: '-20C', volume: 250, assayVolume: 15, maxRtHours: 24, maxFreezeThaw: 5},
+    {id: 'AB-068', name: 'Anti-IL-6 Purified', target: 'IL-6', vendor: 'R&D Systems', lot: 'LT-325', slot: 'S3-R1-B2-C2', format: 'purified', storageTemp: '-20C', volume: 250, assayVolume: 15, maxRtHours: 24, maxFreezeThaw: 5},
+
+    // ── S4-R1-B1: Carrier-Free Aliquots (−20 °C) — 6 vials ───────────────────────
+    {id: 'AB-069', name: 'Anti-CD3 (OKT3) Aliquot #1', target: 'CD3', vendor: 'Bio X Cell', lot: 'LT-246', slot: 'S4-R1-B1-A1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 100, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-070', name: 'Anti-CD28 Aliquot #1', target: 'CD28', vendor: 'BioLegend', lot: 'LT-310', slot: 'S4-R1-B1-A2', format: 'purified-carrier-free', storageTemp: '-20C', volume: 100, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-071', name: 'Anti-CD4 Purified Aliquot #1', target: 'CD4', vendor: 'R&D Systems', lot: 'LT-248', slot: 'S4-R1-B1-A3', format: 'purified-carrier-free', storageTemp: '-20C', volume: 100, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-072', name: 'Anti-CD19 Purified Aliquot #1', target: 'CD19', vendor: 'Abcam', lot: 'LT-247', slot: 'S4-R1-B1-B1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 100, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-073', name: 'Anti-PD-1 Purified Aliquot #1', target: 'PD-1', vendor: 'Bio X Cell', lot: 'LT-330', slot: 'S4-R1-B1-B2', format: 'purified-carrier-free', storageTemp: '-20C', volume: 50, assayVolume: 10, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-074', name: 'Anti-IFN-γ Aliquot #1', target: 'IFN-γ', vendor: 'R&D Systems', lot: 'LT-320', slot: 'S4-R1-B1-B3', format: 'purified-carrier-free', storageTemp: '-20C', volume: 50, assayVolume: 10, maxRtHours: 16, maxFreezeThaw: 3},
+
+    // ── S4-R1-B2: Unopened −20 °C Backups — 6 vials ──────────────────────────────
+    {id: 'AB-075', name: 'Anti-CD3 Purified (Backup)', target: 'CD3', vendor: 'Bio X Cell', lot: 'LT-340', slot: 'S4-R1-B2-A1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-076', name: 'Anti-CD4 Purified (Backup)', target: 'CD4', vendor: 'R&D Systems', lot: 'LT-341', slot: 'S4-R1-B2-A2', format: 'purified', storageTemp: '-20C', volume: 200, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 5},
+    {id: 'AB-077', name: 'Anti-CD19 Purified (Backup)', target: 'CD19', vendor: 'Abcam', lot: 'LT-342', slot: 'S4-R1-B2-A3', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 25, maxRtHours: 24, maxFreezeThaw: 5},
+    {id: 'AB-078', name: 'Anti-CD28 Purified (Backup)', target: 'CD28', vendor: 'BioLegend', lot: 'LT-343', slot: 'S4-R1-B2-B1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-079', name: 'Anti-PD-L1 Purified (Backup)', target: 'PD-L1', vendor: 'Bio X Cell', lot: 'LT-344', slot: 'S4-R1-B2-B2', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 25, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-080', name: 'Anti-IFN-γ Capture (Backup)', target: 'IFN-γ', vendor: 'R&D Systems', lot: 'LT-345', slot: 'S4-R1-B2-B3', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 24, maxFreezeThaw: 5},
   ];
   return specs.map(spec => ({
     id: spec.id,
@@ -283,8 +586,10 @@ export function vialLabelTarget(id: string, base: string, phoneOrigin: string | 
 }
 
 export function matchesVial(vial: Pick<VialRecord, 'id' | 'name' | 'target' | 'lot' | 'slot'> & Partial<Pick<VialRecord, 'vendor' | 'storageTemp' | 'format'>>, query: string, context = '') {
+  const parsed = parseSlot(vial.slot);
   const terms = [
-    vial.id, vial.name, vial.target, vial.vendor ?? '', vial.lot, vial.slot, 'rack ' + vial.slot[0],
+    vial.id, vial.name, vial.target, vial.vendor ?? '', vial.lot, vial.slot,
+    parsed ? `${parsed.shelfId} ${parsed.shelfLabel} ${parsed.rackId} ${parsed.rackLabel} ${parsed.boxId} ${parsed.boxLabel} ${parsed.grid}` : '',
     vial.storageTemp ? storageTempLabel(vial.storageTemp) : '',
     vial.format ? formatLabels[vial.format] : '',
     context,

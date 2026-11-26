@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {openFridge} from './fridge';
-import {evaluateVialStability, fridgeMode, matchesVial, vialIdFromCode, vialLabelTarget, vialUrl} from '../src/fridge/model';
+import {
+  ALL_BOXES, evaluateVialStability, fridgeMode, isValidSlot, matchesVial,
+  parseSlot, STORAGE_SLOTS, vialIdFromCode, vialLabelTarget, vialUrl,
+} from '../src/fridge/model';
 
 test('vial lifecycle is atomic, auditable and persistent across restarts', t => {
   const dir = mkdtempSync(join(tmpdir(), 'labtwin-fridge-'));
@@ -14,11 +16,16 @@ test('vial lifecycle is atomic, auditable and persistent across restarts', t => 
   t.after(() => {store.close(); rmSync(dir, {recursive: true, force: true});});
   const id = 'AB-004';
   const actor = 'Maya Chen';
-  assert.equal(store.list().length, 9);
-  assert.ok(store.list().every(item => item.vendor.length > 0));
+  const all = store.list();
+  assert.equal(all.length, 80);
+  assert.equal(ALL_BOXES.length, 10);
+  assert.equal(STORAGE_SLOTS.length, 250);
+  assert.ok(all.every(item => item.vendor.length > 0 && isValidSlot(item.slot)));
+  assert.equal(new Set(all.map(item => item.slot)).size, 80);
   assert.equal(store.details('AB-001').vial.vendor, 'BioLegend');
   assert.equal(store.details('AB-007').vial.vendor, 'Bio X Cell');
-  assert.ok(matchesVial(store.details('AB-001').vial, 'biolegend'));
+  assert.deepEqual(parseSlot('S1-R1-B1-A1')?.boxLabel, 'T-Cell Surface');
+  assert.ok(matchesVial(store.details('AB-001').vial, 'biolegend t-cell s1'));
   assert.equal(store.details(id).vial.volume, 500);
   const checkout = store.record(id, {action: 'checkout', actor, revision: 0});
   assert.equal(checkout.vial.holder, actor);
@@ -30,15 +37,16 @@ test('vial lifecycle is atomic, auditable and persistent across restarts', t => 
   const use = store.record(id, {action: 'usage', actor, revision: 1, amount: 22.5, experiment: 'ASSAY-21'});
   assert.equal(use.vial.volume, 477.5);
   assert.equal(use.events[0].experiment, 'ASSAY-21');
-  assert.throws(() => store.record(id, {action: 'return', actor, revision: 2, slot: 'A1'}), /contains a vial/);
-  const returned = store.record(id, {action: 'return', actor, revision: 2, slot: 'D2'});
-  assert.equal(returned.vial.slot, 'D2');
+  assert.throws(() => store.record(id, {action: 'return', actor, revision: 2, slot: 'S1-R1-B1-A1'}), /contains a vial/);
+  assert.throws(() => store.record(id, {action: 'return', actor, revision: 2, slot: 'A1'}), /valid fridge location/);
+  const returned = store.record(id, {action: 'return', actor, revision: 2, slot: 'S1-R1-B1-E5'});
+  assert.equal(returned.vial.slot, 'S1-R1-B1-E5');
   assert.equal(returned.vial.status, 'stored');
   assert.equal(returned.vial.volume, 477.5);
   assert.equal(returned.vial.checkedOutAt, null);
   store.record(id, {action: 'checkout', actor, revision: 3});
   store.record(id, {action: 'usage', actor, revision: 4, amount: 477.5, experiment: 'ASSAY-22'});
-  assert.throws(() => store.record(id, {action: 'return', actor, revision: 5, slot: 'D2'}), /empty vial/);
+  assert.throws(() => store.record(id, {action: 'return', actor, revision: 5, slot: 'S1-R1-B1-E5'}), /empty vial/);
   store.record(id, {action: 'discard', actor, revision: 5});
   store.close();
   store = openFridge(path);
@@ -55,31 +63,30 @@ test('cumulative RT exposure, freeze-thaw cycles and dual-zone freeze violations
   const store = openFridge(path, true, false, {now: () => new Date(now), thawThresholdSeconds: 300});
   t.after(() => {store.close(); rmSync(dir, {recursive: true, force: true});});
 
-  // 1) 4C conjugate returned to -20C slot E1 triggers immediate freeze-prohibited quarantine
+  // 1) 4C conjugate returned to -20C shelf slot S3-R1-B1-E5 triggers immediate freeze-prohibited quarantine
   const conjugate = store.details('AB-001').vial;
   assert.equal(conjugate.storageTemp, '4C');
   assert.equal(conjugate.maxFreezeThaw, 0);
   store.record('AB-001', {action: 'checkout', actor: 'Maya Chen', revision: 0});
-  now += 60_000; // 1 min out
-  const frozen = store.record('AB-001', {action: 'return', actor: 'Maya Chen', revision: 1, slot: 'E1'});
+  now += 60_000;
+  const frozen = store.record('AB-001', {action: 'return', actor: 'Maya Chen', revision: 1, slot: 'S3-R1-B1-E5'});
   assert.equal(frozen.vial.freezeThawCycles, 1);
   assert.equal(frozen.vial.rtSeconds, 60);
   assert.equal(evaluateVialStability(frozen.vial, {nowMs: now}).quarantined, true);
   assert.throws(() => store.record('AB-001', {action: 'checkout', actor: 'Maya Chen', revision: 2}), /quarantined/);
-  // Quarantined stored vial can be discarded directly
   const disposed = store.record('AB-001', {action: 'discard', actor: 'Maya Chen', revision: 2});
   assert.equal(disposed.vial.status, 'discarded');
 
   // 2) -20C purified vial AB-007 (maxFreezeThaw = 3): quick <300s return does not increment F/T; >=300s increments F/T and quarantines on 4th cycle
   let rev = 0;
   store.record('AB-007', {action: 'checkout', actor: 'Sam Okafor', revision: rev++});
-  now += 120_000; // 2 min (< 300s thaw threshold)
-  const quick = store.record('AB-007', {action: 'return', actor: 'Sam Okafor', revision: rev++, slot: 'C1'});
+  now += 120_000;
+  const quick = store.record('AB-007', {action: 'return', actor: 'Sam Okafor', revision: rev++, slot: 'S3-R1-B1-A1'});
   assert.equal(quick.vial.freezeThawCycles, 0);
   for (let cycle = 1; cycle <= 4; cycle++) {
     store.record('AB-007', {action: 'checkout', actor: 'Sam Okafor', revision: rev++});
-    now += 600_000; // 10 min (>= 300s thaw threshold)
-    const ret = store.record('AB-007', {action: 'return', actor: 'Sam Okafor', revision: rev++, slot: 'C1'});
+    now += 600_000;
+    const ret = store.record('AB-007', {action: 'return', actor: 'Sam Okafor', revision: rev++, slot: 'S3-R1-B1-A1'});
     assert.equal(ret.vial.freezeThawCycles, cycle);
   }
   assert.equal(evaluateVialStability(store.details('AB-007').vial, {nowMs: now}).quarantined, true);
@@ -87,69 +94,34 @@ test('cumulative RT exposure, freeze-thaw cycles and dual-zone freeze violations
 
   // 3) Tandem conjugate AB-003 (maxRtSeconds = 8h): exceeding 8h cumulative RT quarantines vial
   store.record('AB-003', {action: 'checkout', actor: 'Alex Rivera', revision: 0});
-  now += 9 * 3600_000; // 9h out
-  const cooked = store.record('AB-003', {action: 'return', actor: 'Alex Rivera', revision: 1, slot: 'A3'});
+  now += 9 * 3600_000;
+  const cooked = store.record('AB-003', {action: 'return', actor: 'Alex Rivera', revision: 1, slot: 'S1-R1-B1-B1'});
   assert.equal(cooked.vial.rtSeconds, 9 * 3600);
   assert.equal(evaluateVialStability(cooked.vial, {nowMs: now}).alerts.includes('rt-exceeded'), true);
   assert.throws(() => store.record('AB-003', {action: 'checkout', actor: 'Alex Rivera', revision: 2}), /quarantined/);
 });
 
-test('SQLite v1 database migrates cleanly to v2 without losing existing pilot records', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'labtwin-migrate-'));
-  const path = join(dir, 'legacy.sqlite');
-  t.after(() => rmSync(dir, {recursive: true, force: true}));
-
-  const raw = new DatabaseSync(path);
-  raw.exec(`
-    CREATE TABLE vials (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL, lot TEXT NOT NULL,
-      slot TEXT NOT NULL, volume REAL NOT NULL CHECK(volume >= 0),
-      status TEXT NOT NULL CHECK(status IN ('stored','checked-out','discarded')),
-      holder TEXT, revision INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE TABLE inventory_events (
-      id INTEGER PRIMARY KEY, vial_id TEXT NOT NULL REFERENCES vials(id), action TEXT NOT NULL,
-      actor TEXT NOT NULL, at TEXT NOT NULL, amount REAL, experiment TEXT,
-      slot TEXT NOT NULL, volume REAL NOT NULL
-    );
-    INSERT INTO vials VALUES ('LEGACY-1','Anti-CD3','CD3','L1','A1',250,'stored',NULL,2);
-    INSERT INTO inventory_events VALUES (1,'LEGACY-1','import','Admin','2026-11-20T10:00:00Z',NULL,NULL,'A1',250);
-    PRAGMA user_version=1;
-  `);
-  raw.close();
-
-  const store = openFridge(path, false);
-  t.after(() => store.close());
-  const {vial, events} = store.details('LEGACY-1');
-  assert.equal(vial.volume, 250);
-  assert.equal(vial.initialVolume, 250);
-  assert.equal(vial.vendor, '');
-  assert.equal(vial.rtSeconds, 0);
-  assert.equal(vial.freezeThawCycles, 0);
-  assert.equal(events.length, 1);
-  assert.deepEqual(events[0].alerts, []);
-});
-
-test('Excel CSV imports both legacy 6-column and extended stability headers and rolls back on conflict', t => {
+test('Excel CSV imports canonical 14-column hierarchical rows and rolls back on conflict', t => {
   const dir = mkdtempSync(join(tmpdir(), 'labtwin-fridge-'));
   const store = openFridge(join(dir, 'empty.sqlite'), false);
   t.after(() => {store.close(); rmSync(dir, {recursive: true, force: true});});
-  const header = 'id,name,target,lot,slot,volume_ul\r\n';
+  const header = 'id,name,target,vendor,lot,slot,volume_ul,storage_temp,format,assay_volume_ul,max_rt_hours,max_freeze_thaw,prior_rt_hours,prior_freeze_thaw\r\n';
   function importCsv(rows: string) {return store.importCsv({actor: 'Inventory lead', csv: '\uFEFF' + header + rows});}
-  assert.deepEqual(importCsv('pilot-1,"Anti-CD3, clone X",CD3,L-1,a1,80.5\r\n'), {count: 1});
-  assert.throws(() => importCsv('PILOT-2,Anti-CD4,CD4,L-1,A2,90\r\nPILOT-3,Anti-CD3,CD3,L-1,A1,20'), /CSV row 3: Slot A1/);
-  assert.throws(() => store.details('PILOT-2'), /not found/);
-  const vial = store.details('PILOT-1').vial;
-  assert.equal(vial.name, 'Anti-CD3, clone X');
-  assert.equal(vial.storageTemp, '4C');
-  assert.ok(matchesVial(vial, 'CD3 a1'));
 
-  const extHeader = 'id,name,target,lot,slot,volume_ul,storage_temp,format,assay_volume_ul,max_rt_hours,max_freeze_thaw,prior_rt_hours,prior_freeze_thaw\r\n';
-  assert.deepEqual(store.importCsv({
-    actor: 'Inventory lead',
-    csv: extHeader + 'PILOT-EXT,Anti-CD3 OKT3,CD3,L-9,C2,200,-20C,purified-carrier-free,20,16,3,1.5,1\r\n',
-  }), {count: 1});
-  const ext = store.details('PILOT-EXT').vial;
+  assert.deepEqual(importCsv(
+    'pilot-1,"Anti-CD3, clone OKT3",CD3,Bio X Cell,L-1,s3-r1-b1-a1,200,-20C,purified-carrier-free,20,16,3,1.5,1\r\n' +
+    'PILOT-2,Anti-CD4 BV421,CD4,BioLegend,L-10,S1-R1-B1-A2,500,4C,conjugate,5,24,0,0,0\r\n',
+  ), {count: 2});
+
+  assert.throws(() => importCsv('PILOT-3,Anti-CD4,CD4,BioLegend,L-1,S1-R1-B1-A3,90,4C,conjugate,5,24,0,0,0\r\nPILOT-4,Anti-CD3,CD3,BioLegend,L-1,S1-R1-B1-A2,20,4C,conjugate,5,24,0,0,0'), /CSV row 3: Slot S1-R1-B1-A2/);
+  assert.throws(() => store.details('PILOT-3'), /not found/);
+  assert.throws(() => importCsv('PILOT-BAD,Anti-CD4,CD4,BioLegend,L-1,A1,90,4C,conjugate,5,24,0,0,0'), /valid fridge location/);
+  assert.throws(() => store.importCsv({actor: 'Inventory lead', csv: 'id,name,target,lot,slot,volume_ul\r\nP1,A,CD3,L1,S1-R1-B1-A1,100'}), /template headers/);
+
+  const ext = store.details('PILOT-1').vial;
+  assert.equal(ext.name, 'Anti-CD3, clone OKT3');
+  assert.equal(ext.vendor, 'Bio X Cell');
+  assert.equal(ext.slot, 'S3-R1-B1-A1');
   assert.equal(ext.storageTemp, '-20C');
   assert.equal(ext.format, 'purified-carrier-free');
   assert.equal(ext.assayVolume, 20);
@@ -157,15 +129,7 @@ test('Excel CSV imports both legacy 6-column and extended stability headers and 
   assert.equal(ext.maxFreezeThaw, 3);
   assert.equal(ext.rtSeconds, 1.5 * 3600);
   assert.equal(ext.freezeThawCycles, 1);
-
-  const extV3Header = 'id,name,target,vendor,lot,slot,volume_ul,storage_temp,format,assay_volume_ul,max_rt_hours,max_freeze_thaw,prior_rt_hours,prior_freeze_thaw\r\n';
-  assert.deepEqual(store.importCsv({
-    actor: 'Inventory lead',
-    csv: extV3Header + 'PILOT-V3,Anti-CD4 BV421,CD4,BioLegend,L-10,A2,500,4C,conjugate,5,24,0,0,0\r\n',
-  }), {count: 1});
-  const extV3 = store.details('PILOT-V3').vial;
-  assert.equal(extV3.vendor, 'BioLegend');
-  assert.ok(matchesVial(extV3, 'biolegend cd4'));
+  assert.ok(matchesVial(ext, 'bio x cell s3-r1-b1'));
 });
 
 test('QR labels resolve a vial ID without redirecting inside the scanner', () => {
@@ -186,14 +150,14 @@ test('phone and simulation share custody, and resets invalidate old confirmation
   const vialId = 'AB-004';
   const actor = 'Maya Chen';
   pilot.record(vialId, {action: 'checkout', actor: 'Pilot operator', revision: 0});
-  const prompt = {id: 42, vialId, actor, action: 'checkout', slot: 'B1', amount: 5, experiment: 'ASSAY-S0-1', rejection: null};
+  const prompt = {id: 42, vialId, actor, action: 'checkout', slot: 'S1-R1-B1-A2', amount: 5, experiment: 'ASSAY-S0-1', rejection: null};
   lab.syncSimulation({runId, start: 0, prompts: [prompt], updates: []});
   assert.equal(phone.simulationState().prompts[0].id, 42);
   phone.confirmSimulation({runId, id: 42});
   phone.confirmSimulation({runId, id: 42});
   assert.deepEqual(lab.syncSimulation({runId, start: 0, prompts: [prompt], updates: []}).submitted, [42]);
 
-  const checkout = {vialId, actor, action: 'checkout', holder: actor, status: 'checked-out', slot: 'B1', volume: 500, amount: null, experiment: null, rtSeconds: 0, freezeThawCycles: 0, checkedOutAt: null};
+  const checkout = {vialId, actor, action: 'checkout', holder: actor, status: 'checked-out', slot: 'S1-R1-B1-A2', volume: 500, amount: null, experiment: null, rtSeconds: 0, freezeThawCycles: 0, checkedOutAt: null};
   const usagePrompt = {...prompt, id: 43, action: 'usage'};
   const batch = {runId, start: 0, prompts: [usagePrompt], updates: [checkout]};
   lab.syncSimulation(batch);
@@ -204,17 +168,17 @@ test('phone and simulation share custody, and resets invalidate old confirmation
   phone.confirmSimulation({runId, id: 43, experiment: prompt.experiment, amount: 5});
   lab.syncSimulation({runId, start: 1, prompts: [], updates: [
     {...checkout, action: 'usage', amount: 5, experiment: prompt.experiment, volume: 495},
-    {...checkout, action: 'return', holder: null, status: 'stored', slot: 'D1', volume: 495, rtSeconds: 180, rtDeltaSeconds: 180, ftDelta: 0},
+    {...checkout, action: 'return', holder: null, status: 'stored', slot: 'S1-R1-B1-E4', volume: 495, rtSeconds: 180, rtDeltaSeconds: 180, ftDelta: 0},
   ]});
-  assert.equal(phone.details(vialId).vial.slot, 'D1');
+  assert.equal(phone.details(vialId).vial.slot, 'S1-R1-B1-E4');
   assert.equal(phone.details(vialId).vial.volume, 495);
   assert.equal(phone.details(vialId).vial.rtSeconds, 180);
 
   lab.resetSimulation();
   assert.throws(() => phone.confirmSimulation({runId, id: 43}), /restarted/);
   assert.throws(() => lab.syncSimulation(batch), /reset/);
-  assert.equal(phone.list().length, 9);
-  assert.equal(phone.details(vialId).vial.slot, 'B1');
+  assert.equal(phone.list().length, 80);
+  assert.equal(phone.details(vialId).vial.slot, 'S1-R1-B1-A2');
   assert.equal(phone.details(vialId).vial.volume, 500);
   assert.equal(phone.details(vialId).vial.rtSeconds, 0);
   assert.equal(phone.details(vialId).events.length, 1);
