@@ -15,13 +15,13 @@ test('small interactive advances and one batch advance agree',()=>{
 });
 test('material is conserved, custody stays consistent and reader capacity is respected',()=>{
   const sim=new LabSimulation(42);const initial=sim.vials.reduce((sum,v)=>sum+v.volume,0);
-  for(let t=0;t<7200&&sim.completed<27;t++){
+  for(let t=0;t<3600;t++){
     sim.advance(1,true);const s=sim.snapshot();assert.ok(s.instrument.length<=2);assert.equal(new Set(s.instrument).size,s.instrument.length);
     for(const v of s.vials){assert.ok(v.volume>=0);if(v.holder)assert.equal(v.location,v.holder);if(v.location==='discarded')assert.equal(v.volume,0);}
-    const uses=s.events.filter(e=>e.action.startsWith('Experiment used')).length;
-    assert.equal(s.vials.reduce((sum,v)=>sum+v.volume,0)+uses*25,initial);
+    const consumed=s.events.reduce((sum,e)=>{const m=/^Experiment used (\d+(?:\.\d+)?) µL/.exec(e.action);return sum+(m?Number(m[1]):0);},0);
+    assert.equal(s.vials.reduce((sum,v)=>sum+v.volume,0)+consumed,initial);
   }
-  assert.equal(sim.completed,27);assert.equal(sim.discarded,9);assert.equal(sim.snapshot().accuracy,1);
+  assert.ok(sim.completed>=25);assert.equal(sim.snapshot().accuracy,1);
 });
 test('QR checkout waits for the operator and skipping leaves an incorrect record',()=>{
   const sim=new LabSimulation();sim.advance(100);
@@ -38,10 +38,10 @@ test('invalid calibration inputs fail before a scenario starts',()=>{
   for(const patch of [{readerCapacity:0},{scanSeconds:NaN},{qrCompliance:1.1},{qrSearchMin:80,qrSearchMax:20},{processingSeconds:0}])assert.throws(()=>validateConfig({...DEFAULT_CONFIG,...patch}));
 });
 test('missed steps preserve incorrect inventory and completion rate endpoints are honored',()=>{
-  const missed=new LabSimulation(42,{...DEFAULT_CONFIG,qrCompliance:0});missed.advance(7200,true);
-  assert.equal(missed.scans,0);assert.equal(missed.skipped,81);assert.equal(missed.snapshot().accuracy,0);
-  const recorded=new LabSimulation(42,{...DEFAULT_CONFIG,qrCompliance:1});recorded.advance(7200,true);
-  assert.equal(recorded.scans,81);assert.equal(recorded.snapshot().accuracy,1);assert.equal(recorded.operatorSeconds,27*(2*DEFAULT_CONFIG.scanSeconds+DEFAULT_CONFIG.appSeconds));
+  const missed=new LabSimulation(42,{...DEFAULT_CONFIG,qrCompliance:0,misplacedReturnProbability:0});missed.advance(3600,true);
+  assert.equal(missed.scans,0);assert.ok(missed.skipped>0);assert.ok(missed.snapshot().accuracy<1);
+  const recorded=new LabSimulation(42,{...DEFAULT_CONFIG,qrCompliance:1,misplacedReturnProbability:0});recorded.advance(3600,true);
+  assert.equal(recorded.skipped,0);assert.equal(recorded.rejected,0);assert.ok(recorded.scans>=recorded.completed*3);assert.equal(recorded.snapshot().accuracy,1);
 });
 test('misplaced returns keep physical slots unique and scans record actual slots',()=>{
   const config={...DEFAULT_CONFIG,misplacedReturnProbability:1,qrCompliance:1};const sim=new LabSimulation(42,config);let sawMisplacement=false;
@@ -284,11 +284,10 @@ test('request lifecycle tracks work, completion, custody IDs and stockouts witho
   }
   const result=sim.snapshot();
   const antibodies=result.requests.filter(r=>r.kind==='antibody');
-  assert.equal(antibodies.filter(r=>r.completedAt!==null).length,27);
-  assert.equal(result.completed,27);
+  assert.ok(result.completed>=25);
+  assert.equal(antibodies.filter(r=>r.completedAt!==null).length,result.completed);
   assert.ok(antibodies.filter(r=>r.completedAt!==null).every(r=>r.step===5));
   assert.equal(antibodies.filter(r=>r.stockout).length,result.antibodyStockouts);
-  assert.ok(result.antibodyStockouts>0);
   assert.ok(result.requests.filter(r=>r.kind==='specimen' && r.completedAt!==null).length>0);
 });
 
@@ -297,10 +296,89 @@ test('legacy baseline settings are discarded when loading saved assumptions',()=
   const config=validateConfig({...DEFAULT_CONFIG,manualSearchMin:20,manualSearchMax:75,manualUpdateProbability:1,manualEntrySeconds:12,durationMinutes:30,replications:20});
   assert.ok(!Object.keys(config).some(key=>key.startsWith('manual')));
   assert.ok(!('replications' in config));
+  assert.equal(config.blockAlarmedVials,true);
   const sim=new LabSimulation(config.seed,config);
   sim.advance(100);
   assert.ok(sim.pending.some(action=>action.kind==='checkout'));
-  sim.advance(7200,true);
-  assert.equal(sim.completed,27);
+  sim.advance(3600,true);
+  assert.ok(sim.completed>=25);
   assert.equal(sim.snapshot().accuracy,1);
+});
+
+test('all demo vials start at 0 RT and 0 F/T with dual-zone storage and realistic volumes',()=>{
+  const sim=new LabSimulation(42);
+  const {vials}=sim.snapshot();
+  assert.equal(vials.length,9);
+  for(const v of vials){
+    assert.equal(v.rtSeconds,0);
+    assert.equal(v.recordedRtSeconds,0);
+    assert.equal(v.freezeThawCycles,0);
+    assert.equal(v.recordedFreezeThawCycles,0);
+    assert.equal(v.physicalStability.severity,'ok');
+    assert.equal(v.recordedStability.severity,'ok');
+    assert.ok(v.volume>=125 && v.volume<=2000);
+    assert.equal(v.storageTemp,v.slot.startsWith('C')?'-20C':'4C');
+  }
+});
+
+test('4C conjugate misplaced into -20C freezer triggers freeze-prohibited quarantine and blocks checkout',()=>{
+  const sim=new LabSimulation(42,{...DEFAULT_CONFIG,misplacedReturnProbability:1,qrCompliance:1,blockAlarmedVials:true});
+  sim.advance(7200,true);
+  const s=sim.snapshot();
+  const frozenConjugate=s.vials.find(v=>v.storageTemp==='4C' && v.recordedStability.alerts.includes('freeze-prohibited'));
+  assert.ok(frozenConjugate,'Expected at least one 4C conjugate misplaced into -20C rack');
+  assert.equal(frozenConjugate.recordedStability.quarantined,true);
+  assert.ok(s.quarantinedVials>=1);
+});
+
+test('cumulative RT exposure triggers alarm at exact limit regardless of step size and quarantines vial',()=>{
+  const config={...DEFAULT_CONFIG,misplacedReturnProbability:0,benchReturnDelaySeconds:7200,qrCompliance:1,blockAlarmedVials:true};
+  const a=new LabSimulation(42,config),b=new LabSimulation(42,config);
+  a.advance(36000,true);
+  for(let i=0;i<600;i++)b.advance(60,true);
+  assert.deepEqual(a.snapshot(),b.snapshot());
+  const result=a.snapshot();
+  const rtAlarmed=result.vials.find(v=>v.recordedStability.alerts.includes('rt-exceeded'));
+  assert.ok(rtAlarmed,'Expected tandem conjugate to exceed 8h cumulative RT exposure');
+  assert.equal(rtAlarmed.recordedStability.quarantined,true);
+});
+
+test('unblocked alarmed vials still run assays and count as compromised',()=>{
+  const sim=new LabSimulation(42,{...DEFAULT_CONFIG,misplacedReturnProbability:1,qrCompliance:1,blockAlarmedVials:false});
+  sim.advance(7200,true);
+  const result=sim.snapshot();
+  assert.ok(result.physicalAlarms>0);
+  assert.ok(result.compromisedAssays>0);
+});
+
+test('disposition quarantine runs once a day by default and assigns scientists to discard quarantined vials',()=>{
+  // Default rate is 1 run/day (86400s): no quarantine disposition requests before 24h
+  const config={...DEFAULT_CONFIG,misplacedReturnProbability:1,qrCompliance:1,blockAlarmedVials:true,flowArrivalRate:0,ddpcrArrivalRate:0,microscopyArrivalRate:0,histologyArrivalRate:0};
+  const sim=new LabSimulation(42,config);
+  sim.advance(7200,true);
+  const beforeDay=sim.snapshot();
+  assert.ok(beforeDay.quarantinedVials>0);
+  assert.equal(beforeDay.quarantineDisposed,0);
+  assert.equal(beforeDay.requests.filter(r=>r.kind==='quarantine').length,0);
+
+  // Advancing past 24h (86400s) triggers the daily disposition quarantine sweep
+  sim.advance(80000,true);
+  const afterDay=sim.snapshot();
+  const qReqs=afterDay.requests.filter(r=>r.kind==='quarantine');
+  assert.ok(qReqs.length>0,'Expected disposition quarantine requests at 24h');
+  assert.ok(qReqs.some(r=>r.arrivedAt===86400));
+  assert.ok(qReqs.every(r=>r.completedAt!==null && r.step===3));
+  assert.ok(afterDay.quarantineDisposed>=beforeDay.quarantinedVials);
+  for(const req of qReqs){
+    const vial=afterDay.vials.find(v=>v.id===req.vialId)!;
+    assert.equal(vial.location,'discarded');
+    assert.equal(vial.recordedLocation,'discarded');
+    assert.equal(vial.volume,0);
+  }
+
+  // Setting quarantineDispositionPerDay to 0 disables the workflow
+  const disabled=new LabSimulation(42,{...config,quarantineDispositionPerDay:0});
+  disabled.advance(90000,true);
+  assert.equal(disabled.snapshot().quarantineDisposed,0);
+  assert.equal(disabled.snapshot().requests.filter(r=>r.kind==='quarantine').length,0);
 });

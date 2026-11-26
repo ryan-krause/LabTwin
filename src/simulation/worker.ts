@@ -48,6 +48,7 @@ async function syncInventory(poll = false) {
     actor: sim.scientists.find(person => person.id === action.scientistId)!.name,
     experiment: action.experimentId,
     slot: action.kind === 'return' ? action.expected : sim.vials.find(vial => vial.id === action.vialId)!.recordedSlot,
+    amount: action.amount,
     rejection: action.rejection,
   }));
   const signature = JSON.stringify(prompts);

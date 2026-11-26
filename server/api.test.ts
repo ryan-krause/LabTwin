@@ -52,11 +52,11 @@ test('standalone HTTP API serves JSON, validates actions and preserves custody a
   assert.equal((await api.request(path, {action: 'checkout', actor: 'Alex Rivera', revision: 0})).status, 409);
   const use = await api.request(path, {action: 'usage', actor: 'Maya Chen', revision: 1, amount: 25, experiment: 'REQ-001'});
   assert.equal(use.status, 200);
-  assert.equal((await use.json()).vial.volume, 75);
+  assert.equal((await use.json()).vial.volume, 475);
   await new Promise<void>((resolve, reject) => api.server.close(error => error ? reject(error) : resolve()));
   api = await start();
   const persisted = await (await api.request('/api/fridge/vials/AB-004')).json();
-  assert.equal(persisted.vial.volume, 75);
+  assert.equal(persisted.vial.volume, 475);
   assert.equal(persisted.vial.holder, 'Maya Chen');
   assert.ok(persisted.events.some((event: {experiment: string}) => event.experiment === 'REQ-001'));
 });

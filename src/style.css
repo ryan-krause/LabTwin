@@ -175,3 +175,20 @@ table{font-size:12px}td small{font-size:11px}.storage-map strong{font-size:12px}
 .inventory-detail-heading h4 { margin: 0; }
 .inventory-detail-heading button { font-size: 11px; padding: 4px 8px; }
 .inventory-selection .inventory-record-name, .inventory-selection .inventory-record-status { padding: 0 11px; font-size: 12px; }
+
+
+/* Dual-zone thermal stability and quarantine styles */
+.metrics { grid-template-columns: repeat(5, 1fr); }
+@media (max-width: 1100px) { .metrics { grid-template-columns: repeat(3, 1fr); gap: 14px 0; } .metrics > div:nth-child(4) { border-left: 0; } }
+@media (max-width: 700px) { .metrics { grid-template-columns: 1fr 1fr; gap: 17px 0; } .metrics > div:nth-child(3), .metrics > div:nth-child(5) { border-left: 0; } }
+.metric-alarm { color: #a13030 !important; }
+.fridge-summary { gap: 22px; flex-wrap: wrap; }
+.config-toggle { display: flex !important; align-items: center; gap: 10px; grid-column: 1 / -1; cursor: pointer; }
+.config-toggle input { width: 18px; height: 18px; accent-color: #285c4d; }
+.slot-zone { font-style: normal; font-size: 9px; font-weight: 600; color: #477865; }
+.slot-zone.freezer { color: #2b5b8c; }
+.inventory-location-map > button.stability-warning { border-color: #d8a545; background: #fffbf0; }
+.inventory-location-map > button.stability-alarm { border-color: #c9524c; background: #fff2f0; }
+.inventory-location-map > button.stability-alarm small:last-child { color: #9b2727; font-weight: 650; }
+.inventory-record-alarm { border-color: #d9827d; background: #fff5f4; }
+.inventory-record-alarm .inventory-record-status { color: #9b2727; font-weight: 650; }

@@ -4,14 +4,37 @@ import {dirname, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {parse} from 'csv-parse/sync';
-import {actionLabels, createDemoInventory, custodyConflict, simulationActionError, SLOT_PATTERN, VIAL_PATTERN, type SimulationInventoryPrompt, type SimulationInventoryState, type SimulationInventoryUpdate, type VialAction, type VialRecord} from '../src/fridge/model.js';
+import {
+  actionLabels, createDemoInventory, custodyConflict, defaultStabilityForTemp,
+  DEFAULT_PILOT_THAW_SECONDS, evaluateVialStability, simulationActionError, slotStorageTemp,
+  SLOT_PATTERN, VIAL_PATTERN,
+  type InventoryEvent, type ReagentFormat, type SimulationInventoryPrompt,
+  type SimulationInventoryState, type SimulationInventoryUpdate, type StabilityAlertCode,
+  type StorageTemp, type VialAction, type VialRecord,
+} from '../src/fridge/model.js';
 
 class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-const csvColumns = ['id', 'name', 'target', 'lot', 'slot', 'volume_ul'];
-const fields = 'id, name, target, lot, slot, volume, status, holder, revision';
+const coreCsvColumns = ['id', 'name', 'target', 'lot', 'slot', 'volume_ul'];
+const extendedV2CsvColumns = [
+  ...coreCsvColumns,
+  'storage_temp', 'format', 'assay_volume_ul', 'max_rt_hours', 'max_freeze_thaw', 'prior_rt_hours', 'prior_freeze_thaw',
+];
+const extendedV3CsvColumns = [
+  'id', 'name', 'target', 'vendor', 'lot', 'slot', 'volume_ul',
+  'storage_temp', 'format', 'assay_volume_ul', 'max_rt_hours', 'max_freeze_thaw', 'prior_rt_hours', 'prior_freeze_thaw',
+];
+const validFormats = new Set<ReagentFormat>(['tandem-conjugate', 'conjugate', 'purified', 'purified-carrier-free']);
+const validTemps = new Set<StorageTemp>(['4C', '-20C']);
+
+const vialSelect = `
+  id, name, target, vendor, lot, slot, volume, status, holder, revision,
+  format, storage_temp AS storageTemp, initial_volume AS initialVolume, assay_volume AS assayVolume,
+  max_rt_seconds AS maxRtSeconds, max_freeze_thaw AS maxFreezeThaw,
+  rt_seconds AS rtSeconds, freeze_thaw_cycles AS freezeThawCycles, checked_out_at AS checkedOutAt
+`;
 
 function field(value: unknown, label: string, max = 100) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > max) {
@@ -20,9 +43,23 @@ function field(value: unknown, label: string, max = 100) {
   return value.trim();
 }
 
-function amount(value: unknown, label: string, min: number) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > 1000000) {
+function amount(value: unknown, label: string, min: number, max = 1000000) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
     throw new RequestError(400, `Enter a valid ${label} in µL (minimum ${min}).`);
+  }
+  return value;
+}
+
+function nonNegNumber(value: unknown, label: string, min = 0, max = 1e9) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new RequestError(400, `Enter a valid ${label}.`);
+  }
+  return value;
+}
+
+function nonNegInt(value: unknown, label: string, max = 10000) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > max) {
+    throw new RequestError(400, `Enter a valid ${label}.`);
   }
   return value;
 }
@@ -33,7 +70,59 @@ function storageSlot(value: unknown) {
   return slot;
 }
 
-export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.sqlite'), seed = process.env.FRIDGE_SEED !== 'empty', simulation = false) {
+function parseAlerts(raw: unknown): StabilityAlertCode[] {
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+interface RawEventRow {
+  id: number;
+  action: InventoryEvent['action'];
+  actor: string;
+  at: string;
+  amount: number | null;
+  experiment: string | null;
+  slot: string;
+  volume: number;
+  rtDeltaSeconds: number | null;
+  ftDelta: number | null;
+  alerts: string | null;
+}
+
+function mapEvent(row: RawEventRow): InventoryEvent {
+  return {
+    id: row.id,
+    action: row.action,
+    actor: row.actor,
+    at: row.at,
+    amount: row.amount,
+    experiment: row.experiment,
+    slot: row.slot,
+    volume: row.volume,
+    rtDeltaSeconds: row.rtDeltaSeconds ?? null,
+    ftDelta: row.ftDelta ?? null,
+    alerts: parseAlerts(row.alerts),
+  };
+}
+
+export interface OpenFridgeOptions {
+  now?: () => Date;
+  thawThresholdSeconds?: number;
+}
+
+export function openFridge(
+  path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.sqlite'),
+  seed = process.env.FRIDGE_SEED !== 'empty',
+  simulation = false,
+  options: OpenFridgeOptions = {},
+) {
+  const clock = options.now ?? (() => new Date());
+  const thawThresholdSeconds = options.thawThresholdSeconds ?? DEFAULT_PILOT_THAW_SECONDS;
   mkdirSync(dirname(path), {recursive: true});
   const db = new DatabaseSync(path);
   db.exec(`
@@ -41,17 +130,27 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
     PRAGMA busy_timeout=5000;
     PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS vials (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL, lot TEXT NOT NULL,
-      slot TEXT NOT NULL, volume REAL NOT NULL CHECK(volume >= 0),
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL, vendor TEXT NOT NULL DEFAULT '',
+      lot TEXT NOT NULL, slot TEXT NOT NULL, volume REAL NOT NULL CHECK(volume >= 0),
       status TEXT NOT NULL CHECK(status IN ('stored','checked-out','discarded')),
       holder TEXT, revision INTEGER NOT NULL DEFAULT 0,
+      format TEXT NOT NULL DEFAULT 'conjugate',
+      storage_temp TEXT NOT NULL DEFAULT '4C' CHECK(storage_temp IN ('4C','-20C')),
+      initial_volume REAL NOT NULL DEFAULT 500 CHECK(initial_volume >= 0),
+      assay_volume REAL NOT NULL DEFAULT 25 CHECK(assay_volume > 0),
+      max_rt_seconds REAL NOT NULL DEFAULT 86400 CHECK(max_rt_seconds > 0),
+      max_freeze_thaw INTEGER NOT NULL DEFAULT 0 CHECK(max_freeze_thaw >= 0),
+      rt_seconds REAL NOT NULL DEFAULT 0 CHECK(rt_seconds >= 0),
+      freeze_thaw_cycles INTEGER NOT NULL DEFAULT 0 CHECK(freeze_thaw_cycles >= 0),
+      checked_out_at TEXT,
       CHECK ((status = 'checked-out' AND holder IS NOT NULL) OR (status != 'checked-out' AND holder IS NULL))
     );
 
     CREATE TABLE IF NOT EXISTS inventory_events (
       id INTEGER PRIMARY KEY, vial_id TEXT NOT NULL REFERENCES vials(id), action TEXT NOT NULL,
       actor TEXT NOT NULL, at TEXT NOT NULL, amount REAL, experiment TEXT,
-      slot TEXT NOT NULL, volume REAL NOT NULL
+      slot TEXT NOT NULL, volume REAL NOT NULL,
+      rt_delta_seconds REAL, ft_delta INTEGER, alerts TEXT
     );
   `);
   if (simulation) db.exec(`
@@ -61,12 +160,6 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
     );
   `);
   else db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_vial_per_slot ON vials(slot) WHERE status = 'stored';");
-  const get = db.prepare(`SELECT ${fields} FROM vials WHERE id = ?`);
-  const getVial = (id: string) => get.get(id) as VialRecord | undefined;
-  const insert = db.prepare("INSERT INTO vials(id,name,target,lot,slot,volume,status) VALUES(?,?,?,?,?,?,'stored')");
-  const audit = db.prepare('INSERT INTO inventory_events(vial_id,action,actor,at,amount,experiment,slot,volume) VALUES(?,?,?,?,?,?,?,?)');
-  const occupied = db.prepare("SELECT id FROM vials WHERE slot = ? AND status = 'stored'");
-  const update = db.prepare('UPDATE vials SET slot=?,volume=?,status=?,holder=?,revision=revision+1 WHERE id=?');
 
   function transaction<T>(work: () => T): T {
     db.exec('BEGIN IMMEDIATE');
@@ -80,48 +173,136 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
     }
   }
 
-  function add(vial: Pick<VialRecord, 'id' | 'name' | 'target' | 'lot' | 'slot' | 'volume'>, actor: string) {
+  function ensureColumn(table: string, name: string, definition: string) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{name: string}>;
+    if (!columns.some(col => col.name === name)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+    }
+  }
+
+  // Run schema migrations before preparing queries that reference v2/v3 columns.
+  transaction(() => {
+    const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+    if (version >= 3) return;
+    if (version === 1) {
+      ensureColumn('vials', 'format', "TEXT NOT NULL DEFAULT 'conjugate'");
+      ensureColumn('vials', 'storage_temp', "TEXT NOT NULL DEFAULT '4C'");
+      ensureColumn('vials', 'initial_volume', 'REAL NOT NULL DEFAULT 500');
+      ensureColumn('vials', 'assay_volume', 'REAL NOT NULL DEFAULT 25');
+      ensureColumn('vials', 'max_rt_seconds', 'REAL NOT NULL DEFAULT 86400');
+      ensureColumn('vials', 'max_freeze_thaw', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn('vials', 'rt_seconds', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('vials', 'freeze_thaw_cycles', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn('vials', 'checked_out_at', 'TEXT');
+      ensureColumn('inventory_events', 'rt_delta_seconds', 'REAL');
+      ensureColumn('inventory_events', 'ft_delta', 'INTEGER');
+      ensureColumn('inventory_events', 'alerts', 'TEXT');
+      db.exec('UPDATE vials SET initial_volume = volume WHERE initial_volume = 500 AND volume > 0');
+    }
+    if (version > 0 && version < 3) {
+      ensureColumn('vials', 'vendor', "TEXT NOT NULL DEFAULT ''");
+    }
+    db.exec('PRAGMA user_version=3');
+  });
+
+  const get = db.prepare(`SELECT ${vialSelect} FROM vials WHERE id = ?`);
+  const getVial = (id: string) => get.get(id) as VialRecord | undefined;
+  const insert = db.prepare(`
+    INSERT INTO vials(
+      id, name, target, vendor, lot, slot, volume, status,
+      format, storage_temp, initial_volume, assay_volume,
+      max_rt_seconds, max_freeze_thaw, rt_seconds, freeze_thaw_cycles, checked_out_at
+    ) VALUES(?,?,?,?,?,?,?,'stored',?,?,?,?,?,?,?,?,?)
+  `);
+  const audit = db.prepare(`
+    INSERT INTO inventory_events(
+      vial_id, action, actor, at, amount, experiment, slot, volume, rt_delta_seconds, ft_delta, alerts
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+  `);
+  const occupied = db.prepare("SELECT id FROM vials WHERE slot = ? AND status = 'stored'");
+  const update = db.prepare(`
+    UPDATE vials
+    SET slot=?, volume=?, status=?, holder=?, rt_seconds=?, freeze_thaw_cycles=?, checked_out_at=?, revision=revision+1
+    WHERE id=?
+  `);
+
+  type AddableVial = Pick<VialRecord, 'id' | 'name' | 'target' | 'lot' | 'slot' | 'volume'> &
+    Partial<Pick<VialRecord, 'vendor' | 'format' | 'storageTemp' | 'initialVolume' | 'assayVolume' | 'maxRtSeconds' | 'maxFreezeThaw' | 'rtSeconds' | 'freezeThawCycles' | 'checkedOutAt'>>;
+
+  function add(vial: AddableVial, actor: string) {
     if (getVial(vial.id)) throw new RequestError(409, `Vial ${vial.id} already exists.`);
     if (occupied.get(vial.slot)) throw new RequestError(409, `Slot ${vial.slot} already contains a vial.`);
-    insert.run(vial.id, vial.name, vial.target, vial.lot, vial.slot, vial.volume);
-    audit.run(vial.id, 'import', actor, new Date().toISOString(), null, null, vial.slot, vial.volume);
+    const vendor = vial.vendor?.trim() ?? '';
+    const storageTemp = vial.storageTemp ?? slotStorageTemp(vial.slot);
+    const defaults = defaultStabilityForTemp(storageTemp);
+    const format = vial.format ?? defaults.format;
+    const initialVolume = vial.initialVolume ?? vial.volume;
+    const assayVolume = vial.assayVolume ?? defaults.assayVolume;
+    const maxRtSeconds = vial.maxRtSeconds ?? defaults.maxRtSeconds;
+    const maxFreezeThaw = vial.maxFreezeThaw ?? defaults.maxFreezeThaw;
+    const rtSeconds = vial.rtSeconds ?? 0;
+    const freezeThawCycles = vial.freezeThawCycles ?? 0;
+    const checkedOutAt = vial.checkedOutAt ?? null;
+    insert.run(
+      vial.id, vial.name, vial.target, vendor, vial.lot, vial.slot, vial.volume,
+      format, storageTemp, initialVolume, assayVolume,
+      maxRtSeconds, maxFreezeThaw, rtSeconds, freezeThawCycles, checkedOutAt,
+    );
+    const evaluated = evaluateVialStability(
+      {status: 'stored', slot: vial.slot, storageTemp, maxRtSeconds, maxFreezeThaw, rtSeconds, freezeThawCycles, checkedOutAt},
+      {nowMs: clock().getTime()},
+    );
+    audit.run(
+      vial.id, 'import', actor, clock().toISOString(), null, null, vial.slot, vial.volume,
+      null, null, JSON.stringify(evaluated.alerts),
+    );
   }
 
   transaction(() => {
-    const version = db.prepare('PRAGMA user_version').get()?.user_version;
-    if (version !== 0) return;
     if (seed && !(db.prepare('SELECT 1 FROM vials LIMIT 1').get())) {
       createDemoInventory().forEach(vial => add(vial, 'Demo inventory'));
     }
-    db.exec('PRAGMA user_version=1');
   });
 
   function details(id: string) {
     const vial = getVial(id);
     if (!vial) throw new RequestError(404, `Vial ${id} was not found.`);
-    const events = db.prepare('SELECT id,action,actor,at,amount,experiment,slot,volume FROM inventory_events WHERE vial_id=? ORDER BY id DESC').all(id);
-    return {vial, events};
+    const rows = db.prepare(`
+      SELECT id, action, actor, at, amount, experiment, slot, volume,
+             rt_delta_seconds AS rtDeltaSeconds, ft_delta AS ftDelta, alerts
+      FROM inventory_events WHERE vial_id=? ORDER BY id DESC
+    `).all(id) as unknown as RawEventRow[];
+    return {vial, events: rows.map(mapEvent)};
   }
 
   function list() {
-    return db.prepare(`SELECT ${fields} FROM vials ORDER BY name COLLATE NOCASE, id`).all();
+    return db.prepare(`SELECT ${vialSelect} FROM vials ORDER BY name COLLATE NOCASE, id`).all() as unknown as VialRecord[];
   }
 
   function record(id: string, input: Record<string, unknown>) {
     return transaction(() => {
+      const now = clock();
+      const nowIso = now.toISOString();
+      const nowMs = now.getTime();
       const {vial} = details(id);
       const actor = field(input.actor, 'your name', 80);
       if (input.revision !== vial.revision) throw new RequestError(409, 'This vial changed. Review its current state before trying again.');
       if (typeof input.action !== 'string' || !Object.hasOwn(actionLabels, input.action)) throw new RequestError(400, 'Unknown vial action.');
       const action = input.action as VialAction;
-      const conflict = custodyConflict(vial, action, actor);
+      const before = evaluateVialStability(vial, {nowMs});
+      const conflict = custodyConflict({...vial, quarantined: before.quarantined}, action, actor, {blockQuarantined: true});
       if (conflict) throw new RequestError(409, conflict);
-      let {status, slot, volume, holder} = vial;
+
+      let {status, slot, volume, holder, rtSeconds, freezeThawCycles, checkedOutAt} = vial;
       let used: number | null = null;
       let experiment: string | null = null;
+      let rtDeltaSeconds: number | null = null;
+      let ftDelta: number | null = null;
+
       if (action === 'checkout') {
         status = 'checked-out';
         holder = actor;
+        checkedOutAt = nowIso;
       } else {
         switch (action) {
           case 'usage':
@@ -130,22 +311,51 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
             experiment = field(input.experiment, 'an experiment ID');
             volume = Math.max(0, Number((volume - used).toPrecision(12)));
             break;
-          case 'return':
+          case 'return': {
             slot = storageSlot(input.slot);
             if (occupied.get(slot)) throw new RequestError(409, `Slot ${slot} already contains a vial.`);
+            const elapsed = checkedOutAt ? Math.max(0, (nowMs - Date.parse(checkedOutAt)) / 1000) : 0;
+            const deltaRt = Number(elapsed.toFixed(3));
+            rtDeltaSeconds = deltaRt;
+            rtSeconds = Number((rtSeconds + deltaRt).toFixed(3));
+            const targetZone = slotStorageTemp(slot);
+            if (targetZone === '-20C') {
+              if (vial.maxFreezeThaw === 0 || elapsed >= thawThresholdSeconds) {
+                ftDelta = 1;
+                freezeThawCycles += 1;
+              } else {
+                ftDelta = 0;
+              }
+            } else {
+              ftDelta = 0;
+            }
+            checkedOutAt = null;
             status = 'stored';
             holder = null;
             break;
-          case 'discard':
+          }
+          case 'discard': {
+            if (status === 'checked-out' && checkedOutAt) {
+              const elapsed = Math.max(0, (nowMs - Date.parse(checkedOutAt)) / 1000);
+              rtDeltaSeconds = Number(elapsed.toFixed(3));
+              rtSeconds = Number((rtSeconds + rtDeltaSeconds).toFixed(3));
+            }
+            checkedOutAt = null;
             used = volume;
             volume = 0;
             status = 'discarded';
             holder = null;
             break;
+          }
         }
       }
-      update.run(slot, volume, status, holder, id);
-      audit.run(id, action, actor, new Date().toISOString(), used, experiment, slot, volume);
+
+      const after = evaluateVialStability(
+        {...vial, status, slot, rtSeconds, freezeThawCycles, checkedOutAt},
+        {nowMs},
+      );
+      update.run(slot, volume, status, holder, rtSeconds, freezeThawCycles, checkedOutAt, id);
+      audit.run(id, action, actor, nowIso, used, experiment, slot, volume, rtDeltaSeconds, ftDelta, JSON.stringify(after.alerts));
       return details(id);
     });
   }
@@ -160,16 +370,77 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
       throw new RequestError(400, 'Could not read the CSV. Check that each row matches the template.');
     }
     const header = rows.shift()?.map(value => value.toLowerCase());
-    if (header?.join(',') !== csvColumns.join(',') || rows.length === 0) {
+    const headerKey = header?.join(',');
+    const isCore = headerKey === coreCsvColumns.join(',');
+    const isExtendedV2 = headerKey === extendedV2CsvColumns.join(',');
+    const isExtendedV3 = headerKey === extendedV3CsvColumns.join(',');
+    const isExtended = isExtendedV2 || isExtendedV3;
+    if ((!isCore && !isExtended) || rows.length === 0 || !header) {
       throw new RequestError(400, 'Use the template headers and include at least one vial.');
     }
+    const col = new Map(header.map((name, idx) => [name, idx]));
+    const cell = (row: string[], name: string) => {
+      const idx = col.get(name);
+      return idx === undefined ? undefined : row[idx];
+    };
     return transaction(() => {
-      rows.forEach(([id, name, target, lot, slot, volume], index) => {
+      rows.forEach((row, index) => {
         try {
-          id = id.toUpperCase();
+          const rawId = cell(row, 'id');
+          const rawName = cell(row, 'name');
+          const rawTarget = cell(row, 'target');
+          const rawVendor = cell(row, 'vendor');
+          const rawLot = cell(row, 'lot');
+          const rawSlot = cell(row, 'slot');
+          const rawVolume = cell(row, 'volume_ul');
+          const rawTemp = cell(row, 'storage_temp');
+          const rawFormat = cell(row, 'format');
+          const rawAssay = cell(row, 'assay_volume_ul');
+          const rawMaxRt = cell(row, 'max_rt_hours');
+          const rawMaxFt = cell(row, 'max_freeze_thaw');
+          const rawPriorRt = cell(row, 'prior_rt_hours');
+          const rawPriorFt = cell(row, 'prior_freeze_thaw');
+          const id = (rawId ?? '').toUpperCase();
           if (!VIAL_PATTERN.test(id)) throw new RequestError(400, 'Use a unique vial ID with letters, numbers or hyphens.');
-          const quantity = amount(volume === '' ? NaN : Number(volume), 'starting volume', 0);
-          add({id, name: field(name, 'an antibody name'), target: field(target, 'a target'), lot: field(lot, 'a lot'), slot: storageSlot(slot), volume: quantity}, actor);
+          const quantity = amount(rawVolume === '' || rawVolume === undefined ? NaN : Number(rawVolume), 'starting volume', 0);
+          const slot = storageSlot(rawSlot);
+          let storageTemp: StorageTemp = slotStorageTemp(slot);
+          if (isExtended && rawTemp) {
+            const normalized = rawTemp.toUpperCase().replace(/\s*°?C?$/, 'C') as StorageTemp;
+            if (!validTemps.has(normalized)) throw new RequestError(400, 'Use 4C or -20C for storage_temp.');
+            storageTemp = normalized;
+          }
+          const defaults = defaultStabilityForTemp(storageTemp);
+          let format: ReagentFormat = defaults.format;
+          if (isExtended && rawFormat) {
+            const normalized = rawFormat.toLowerCase() as ReagentFormat;
+            if (!validFormats.has(normalized)) throw new RequestError(400, 'Use tandem-conjugate, conjugate, purified, or purified-carrier-free for format.');
+            format = normalized;
+          }
+          const assayVolume = isExtended && rawAssay ? amount(Number(rawAssay), 'assay volume', 0.01) : defaults.assayVolume;
+          const maxRtSeconds = isExtended && rawMaxRt ? nonNegNumber(Number(rawMaxRt), 'max RT hours', 0.1, 8760) * 3600 : defaults.maxRtSeconds;
+          const maxFreezeThaw = isExtended && rawMaxFt !== undefined && rawMaxFt !== '' ? nonNegInt(Number(rawMaxFt), 'max freeze-thaw cycles', 100) : defaults.maxFreezeThaw;
+          const rtSeconds = isExtended && rawPriorRt ? nonNegNumber(Number(rawPriorRt), 'prior RT hours', 0, 8760) * 3600 : 0;
+          const freezeThawCycles = isExtended && rawPriorFt ? nonNegInt(Number(rawPriorFt), 'prior freeze-thaw cycles', 100) : 0;
+          const vendor = rawVendor ? field(rawVendor, 'a vendor') : '';
+
+          add({
+            id,
+            name: field(rawName, 'an antibody name'),
+            target: field(rawTarget, 'a target'),
+            vendor,
+            lot: field(rawLot, 'a lot'),
+            slot,
+            volume: quantity,
+            initialVolume: quantity,
+            storageTemp,
+            format,
+            assayVolume,
+            maxRtSeconds,
+            maxFreezeThaw,
+            rtSeconds,
+            freezeThawCycles,
+          }, actor);
         } catch (error) {
           if (error instanceof RequestError) throw new RequestError(error.status, `CSV row ${index + 2}: ${error.message}`);
           throw error;
@@ -214,7 +485,8 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
       }
       if (start + updates.length < run.cursor) throw new RequestError(409, 'This inventory batch is out of date.');
       for (const entry of updates.slice(run.cursor - start)) {
-        if (!entry || !Object.hasOwn(actionLabels, entry.action) || !getVial(entry.vialId)) {
+        const current = entry ? getVial(entry.vialId) : undefined;
+        if (!entry || !Object.hasOwn(actionLabels, entry.action) || !current) {
           throw new RequestError(400, 'Invalid simulated vial action.');
         }
         const slot = storageSlot(entry.slot);
@@ -222,8 +494,19 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
         const actor = field(entry.actor, 'an operator name', 80);
         const holder = entry.status === 'checked-out' ? field(entry.holder, 'a vial holder', 80) : null;
         if (!['stored', 'checked-out', 'discarded'].includes(entry.status)) throw new RequestError(400, 'Invalid simulated vial status.');
-        update.run(slot, volume, entry.status, holder, entry.vialId);
-        audit.run(entry.vialId, entry.action, actor, new Date().toISOString(), entry.amount, entry.experiment, slot, volume);
+        const rtSeconds = entry.rtSeconds !== undefined ? nonNegNumber(entry.rtSeconds, 'cumulative RT seconds') : current.rtSeconds;
+        const freezeThawCycles = entry.freezeThawCycles !== undefined ? nonNegInt(entry.freezeThawCycles, 'freeze-thaw cycles') : current.freezeThawCycles;
+        const checkedOutAt = entry.checkedOutAt !== undefined
+          ? (entry.checkedOutAt === null ? null : field(entry.checkedOutAt, 'checkout timestamp', 64))
+          : (entry.status === 'checked-out' ? (current.checkedOutAt ?? clock().toISOString()) : null);
+        const rtDeltaSeconds = entry.rtDeltaSeconds ?? null;
+        const ftDelta = entry.ftDelta ?? null;
+        const alerts = entry.alerts ?? evaluateVialStability(
+          {...current, status: entry.status, slot, rtSeconds, freezeThawCycles, checkedOutAt},
+          {nowMs: clock().getTime()},
+        ).alerts;
+        update.run(slot, volume, entry.status, holder, rtSeconds, freezeThawCycles, checkedOutAt, entry.vialId);
+        audit.run(entry.vialId, entry.action, actor, clock().toISOString(), entry.amount, entry.experiment, slot, volume, rtDeltaSeconds, ftDelta, JSON.stringify(alerts));
       }
       if (prompts.some(item => !item || !Number.isSafeInteger(item.id) || !getVial(item.vialId) || !Object.hasOwn(actionLabels, item.action))) {
         throw new RequestError(400, 'Invalid simulation operator prompt.');
@@ -253,7 +536,6 @@ export function openFridge(path = resolve(process.env.FRIDGE_DB ?? 'data/fridge.
   }
 
   return {details, list, record, importCsv, simulationState, resetSimulation, syncSimulation, confirmSimulation, close: () => db.close()};
-
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {

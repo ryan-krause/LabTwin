@@ -49,7 +49,8 @@ export type SpecimenEquipment = keyof typeof SPECIMEN_EQUIPMENT;
 export interface EquipmentUse { active: string | null; queue: string[] }
 
 export type AntibodyTarget = 'CD3' | 'CD19' | 'CD4';
-export type Workflow = Specimen['experiment'] | 'Antibody assay';
+export const DISPOSITION_QUARANTINE = 'Disposition quarantine';
+export type Workflow = Specimen['experiment'] | 'Antibody assay' | typeof DISPOSITION_QUARANTINE;
 
 interface RequestLifecycle {
   id:string;
@@ -65,10 +66,12 @@ interface RequestLifecycle {
 export type ExperimentRequest = RequestLifecycle & (
   | {kind:'specimen'; experiment:Specimen['experiment']; target:null; vialId:null}
   | {kind:'antibody'; experiment:'Antibody assay'; target:AntibodyTarget; vialId:string | null}
+  | {kind:'quarantine'; experiment:typeof DISPOSITION_QUARANTINE; target:null; vialId:string | null}
 );
 
 export function workflowSteps(experiment:Workflow){
   if(experiment==='Antibody assay') return ANTIBODY_WORKFLOW_STEPS;
+  if(experiment===DISPOSITION_QUARANTINE) return QUARANTINE_WORKFLOW_STEPS;
   if(experiment===HISTOLOGY) return [
     'Register slides at inventory','Collect slides from chemistry rack','Stage slide batch at chemistry worktop',
     ...SPECIMEN_EXPERIMENTS[experiment].map(id=>SPECIMEN_EQUIPMENT[id].name),'Archive slides in chemistry rack',
@@ -80,4 +83,10 @@ export function workflowSteps(experiment:Workflow){
 export const ANTIBODY_WORKFLOW_STEPS = [
   'Retrieve and check out antibody', 'Prepare assay at bench', 'Run assay at plate reader',
   'Record antibody consumption', 'Return remaining antibody or discard empty vial',
+];
+
+export const QUARANTINE_WORKFLOW_STEPS = [
+  'Retrieve quarantined vial from fridge',
+  'Take quarantined vial to waste',
+  'Record quarantine disposal in fridge app',
 ];
