@@ -232,3 +232,14 @@ table{font-size:12px}td small{font-size:11px}.storage-map strong{font-size:12px}
 .sim-search-row.stability-alarm { border-color: #c9524c; background: #fff2f0; }
 .sim-search-row.stability-warning { border-color: #d8a545; background: #fffbf0; }
 .sim-search-row[aria-pressed="true"] { border-color: #285c4d; background: #e6efe7; }
+
+.stock-disclosure { margin: 12px 0; border: 1px solid #dce5df; border-radius: 7px; background: #f9fbfa; }
+.stock-disclosure summary {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 8px 10px; cursor: pointer; font-size: 12px; color: #526d62; list-style: none;
+}
+.stock-disclosure summary::-webkit-details-marker { display: none; }
+.stock-disclosure summary > span::before { content: '▸'; display: inline-block; margin-right: 6px; transition: transform .15s ease; }
+.stock-disclosure[open] summary > span::before { transform: rotate(90deg); }
+.stock-disclosure summary strong { color: #263e40; font-size: 11px; }
+.stock-disclosure .stock-summary { margin: 0; padding: 4px 10px 8px; border-top: 1px solid #e4ebe6; max-height: 220px; overflow-y: auto; }

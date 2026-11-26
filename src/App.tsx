@@ -171,13 +171,13 @@ export default function App(){
           })}</ul><FridgeInventory key="specimen-inventory" snapshot={snapshot} kind="specimen"/>
           <FridgeInventory key="slide-inventory" snapshot={snapshot} kind="slides"/>
           <ul className="stock-summary"><li>Staining reagent batches<strong>{snapshot.histologyReagentBatches||'0 · Stockout'}</strong></li><li>Chemical waste batches logged<strong>{snapshot.histologyWasteBatches}</strong></li></ul>
-          </>:<><div className="fridge-summary"><div><strong>{snapshot.vials.filter(v=>v.location==='fridge').length}<small>/ {snapshot.vials.length}</small></strong><span>vials in fridge</span></div><div><strong className={snapshot.quarantinedVials>0?'metric-alarm':''}>{snapshot.quarantinedVials}</strong><span>quarantined</span></div><div><strong>{snapshot.fridgeQueue.length}</strong><span>staff waiting</span></div></div><ul className="stock-summary">{antibodyTargets.map(target=>{
+          </>:<><div className="fridge-summary"><div><strong>{snapshot.vials.filter(v=>v.location==='fridge').length}<small>/ {snapshot.vials.length}</small></strong><span>vials in fridge</span></div><div><strong className={snapshot.quarantinedVials>0?'metric-alarm':''}>{snapshot.quarantinedVials}</strong><span>quarantined</span></div><div><strong>{snapshot.fridgeQueue.length}</strong><span>staff waiting</span></div></div><details className="stock-disclosure"><summary><span>Stock by target</span><strong>{antibodyTargets.length} targets · {snapshot.vials.filter(v=>!v.recordedStability.quarantined&&v.volume>=v.assayVolume).reduce((sum,v)=>sum+v.volume,0).toLocaleString()} µL</strong></summary><ul className="stock-summary">{antibodyTargets.map(target=>{
             const group=snapshot.vials.filter(v=>v.target===target);
             const usable=group.filter(v=>!v.recordedStability.quarantined && v.volume>=v.assayVolume);
             const remaining=usable.reduce((sum,v)=>sum+v.volume,0);
             const quarantined=group.filter(v=>v.recordedStability.quarantined).length;
             return <li key={target}>Anti-{target}<strong>{remaining?`${remaining.toLocaleString()} µL${quarantined?` · ${quarantined} quar.`:''}`:quarantined?`0 usable · ${quarantined} quarantined`:'0 µL · Stockout'}</strong></li>;
-          })}</ul><FridgeInventory key="antibody-inventory" snapshot={snapshot} kind="antibody"/></>}
+          })}</ul></details><FridgeInventory key="antibody-inventory" snapshot={snapshot} kind="antibody"/></>}
         </div>}
         {staffTab&&<div className="staff-section"><div className="section-title"><span>On the lab floor</span><span className="muted">{snapshot.scientists.length} staff</span></div>{snapshot.scientists.map(s=><button key={s.id} className={`staff-card ${selected===s.id?'selected':''}`} onClick={()=>setSelected(s.id)}><span className="avatar" style={{background:s.color}}>{s.name.split(' ').map(w=>w[0]).join('')}</span><span><strong>{s.name}</strong><small>{s.bay?`Bay ${s.bay} · `:null}{s.task}</small></span><span className={`staff-status ${s.stage==='operator'?'waiting':''}`}/></button>)}</div>}
 
