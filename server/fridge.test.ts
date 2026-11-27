@@ -20,10 +20,13 @@ test('vial lifecycle is atomic, auditable and persistent across restarts', t => 
   assert.equal(all.length, 80);
   assert.equal(ALL_BOXES.length, 10);
   assert.equal(STORAGE_SLOTS.length, 250);
-  assert.ok(all.every(item => item.vendor.length > 0 && isValidSlot(item.slot)));
+  assert.ok(all.every(item => item.vendor.length > 0 && item.leadTimeDays > 0 && isValidSlot(item.slot)));
   assert.equal(new Set(all.map(item => item.slot)).size, 80);
   assert.equal(store.details('AB-001').vial.vendor, 'BioLegend');
+  assert.equal(store.details('AB-001').vial.leadTimeDays, 2);
   assert.equal(store.details('AB-007').vial.vendor, 'Bio X Cell');
+  assert.equal(store.details('AB-007').vial.leadTimeDays, 5);
+  assert.equal(store.details('AB-061').vial.leadTimeDays, 7);
   assert.deepEqual(parseSlot('S1-R1-B1-A1')?.boxLabel, 'T-Cell Surface');
   assert.ok(matchesVial(store.details('AB-001').vial, 'biolegend t-cell s1'));
   assert.equal(store.details(id).vial.volume, 500);
@@ -101,26 +104,28 @@ test('cumulative RT exposure, freeze-thaw cycles and dual-zone freeze violations
   assert.throws(() => store.record('AB-003', {action: 'checkout', actor: 'Alex Rivera', revision: 2}), /quarantined/);
 });
 
-test('Excel CSV imports canonical 14-column hierarchical rows and rolls back on conflict', t => {
+test('Excel CSV imports canonical 15-column hierarchical rows and rolls back on conflict', t => {
   const dir = mkdtempSync(join(tmpdir(), 'labtwin-fridge-'));
   const store = openFridge(join(dir, 'empty.sqlite'), false);
   t.after(() => {store.close(); rmSync(dir, {recursive: true, force: true});});
-  const header = 'id,name,target,vendor,lot,slot,volume_ul,storage_temp,format,assay_volume_ul,max_rt_hours,max_freeze_thaw,prior_rt_hours,prior_freeze_thaw\r\n';
+  const header = 'id,name,target,vendor,lead_time_days,lot,slot,volume_ul,storage_temp,format,assay_volume_ul,max_rt_hours,max_freeze_thaw,prior_rt_hours,prior_freeze_thaw\r\n';
   function importCsv(rows: string) {return store.importCsv({actor: 'Inventory lead', csv: '\uFEFF' + header + rows});}
 
   assert.deepEqual(importCsv(
-    'pilot-1,"Anti-CD3, clone OKT3",CD3,Bio X Cell,L-1,s3-r1-b1-a1,200,-20C,purified-carrier-free,20,16,3,1.5,1\r\n' +
-    'PILOT-2,Anti-CD4 BV421,CD4,BioLegend,L-10,S1-R1-B1-A2,500,4C,conjugate,5,24,0,0,0\r\n',
+    'pilot-1,"Anti-CD3, clone OKT3",CD3,Bio X Cell,6,L-1,s3-r1-b1-a1,200,-20C,purified-carrier-free,20,16,3,1.5,1\r\n' +
+    'PILOT-2,Anti-CD4 BV421,CD4,BioLegend,,L-10,S1-R1-B1-A2,500,4C,conjugate,5,24,0,0,0\r\n',
   ), {count: 2});
 
-  assert.throws(() => importCsv('PILOT-3,Anti-CD4,CD4,BioLegend,L-1,S1-R1-B1-A3,90,4C,conjugate,5,24,0,0,0\r\nPILOT-4,Anti-CD3,CD3,BioLegend,L-1,S1-R1-B1-A2,20,4C,conjugate,5,24,0,0,0'), /CSV row 3: Slot S1-R1-B1-A2/);
+  assert.throws(() => importCsv('PILOT-3,Anti-CD4,CD4,BioLegend,2,L-1,S1-R1-B1-A3,90,4C,conjugate,5,24,0,0,0\r\nPILOT-4,Anti-CD3,CD3,BioLegend,2,L-1,S1-R1-B1-A2,20,4C,conjugate,5,24,0,0,0'), /CSV row 3: Slot S1-R1-B1-A2/);
   assert.throws(() => store.details('PILOT-3'), /not found/);
-  assert.throws(() => importCsv('PILOT-BAD,Anti-CD4,CD4,BioLegend,L-1,A1,90,4C,conjugate,5,24,0,0,0'), /valid fridge location/);
+  assert.throws(() => importCsv('PILOT-BAD,Anti-CD4,CD4,BioLegend,2,L-1,A1,90,4C,conjugate,5,24,0,0,0'), /valid fridge location/);
   assert.throws(() => store.importCsv({actor: 'Inventory lead', csv: 'id,name,target,lot,slot,volume_ul\r\nP1,A,CD3,L1,S1-R1-B1-A1,100'}), /template headers/);
 
   const ext = store.details('PILOT-1').vial;
   assert.equal(ext.name, 'Anti-CD3, clone OKT3');
   assert.equal(ext.vendor, 'Bio X Cell');
+  assert.equal(ext.leadTimeDays, 6);
+  assert.equal(store.details('PILOT-2').vial.leadTimeDays, 2);
   assert.equal(ext.slot, 'S3-R1-B1-A1');
   assert.equal(ext.storageTemp, '-20C');
   assert.equal(ext.format, 'purified-carrier-free');

@@ -2,19 +2,20 @@ import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
   AlertTriangle, ArrowLeft, Box, FlaskConical, Grid3X3, List, LocateFixed,
-  PackageOpen, QrCode, Refrigerator, Search, ShieldAlert, Snowflake, Thermometer, Upload,
+  PackageOpen, QrCode, Refrigerator, Search, ShieldAlert, ShoppingCart, Snowflake, Thermometer, Upload,
 } from 'lucide-react';
 import Scanner from './Scanner';
 import ActionForm from './ActionForm';
 import Label from './Label';
 import {
-  actionLabels, alertLabels, ALL_BOXES, BOX_COLS, BOX_ROWS, evaluateVialStability,
-  formatDuration, formatLabels, formatSlotBreadcrumb, formatSlotShort, FRIDGE_ID,
-  FRIDGE_TOPOLOGY, fridgeMode, matchesVial, parseSlot, SIMULATION_INVENTORY_QUERY,
-  statusLabels, storageTempLabel, storageTempShort, vialIdFromCode, vialUrl,
+  actionLabels, alertLabels, ALL_BOXES, BOX_COLS, BOX_ROWS, computeReorderForecasts,
+  evaluateVialStability, formatDaysShort, formatDuration, formatLabels, formatLeadTime,
+  formatSlotBreadcrumb, formatSlotShort, FRIDGE_ID, FRIDGE_TOPOLOGY, fridgeMode,
+  matchesVial, parseSlot, SIMULATION_INVENTORY_QUERY, statusLabels, storageTempLabel,
+  storageTempShort, vialIdFromCode, vialUrl,
   type ActionDetails, type InventoryEvent, type SimulationInventoryPrompt,
-  type SimulationInventoryState, type StabilityEvaluation, type VialAction,
-  type VialRecord, type VialStatus,
+  type SimulationInventoryState, type SimulationSchedule, type StabilityEvaluation,
+  type VialAction, type VialRecord, type VialStatus,
 } from './model';
 import './fridge.css';
 
@@ -26,7 +27,7 @@ const fridgePath = simulation ? simulationPath : pilotPath;
 const inventoryPath = simulation ? 'simulation/' : '';
 type InventoryList = {vials: VialRecord[]} & Partial<SimulationInventoryState>;
 type Filter = 'all' | VialStatus | 'quarantine';
-type ViewMode = 'browse' | 'list';
+type ViewMode = 'browse' | 'list' | 'quarantine' | 'reorder';
 
 class ApiError extends Error {
   constructor(message: string, readonly status: number) {super(message);}
@@ -66,6 +67,7 @@ function Fridge() {
   const [items, setItems] = useState<VialRecord[] | null>(null);
   const [selected, setSelected] = useState(readSelected);
   const [run, setRun] = useState<SimulationInventoryState | null>(null);
+  const [schedule, setSchedule] = useState<SimulationSchedule | null>(null);
   const [details, setDetails] = useState<Details | null>(null);
   const [view, setView] = useState<ViewMode>('browse');
   const [activeShelf, setActiveShelf] = useState(FRIDGE_TOPOLOGY[0].id);
@@ -92,8 +94,9 @@ function Fridge() {
     return api<InventoryList>(inventoryPath + 'vials').then(data => {
       setListError('');
       setItems(data.vials);
+      if (data.schedule !== undefined) setSchedule(data.schedule ?? null);
       if (simulation && data.prompts && data.submitted) {
-        setRun({runId: data.runId ?? null, prompts: data.prompts, submitted: data.submitted});
+        setRun({runId: data.runId ?? null, prompts: data.prompts, submitted: data.submitted, schedule: data.schedule ?? null});
       }
     }).catch(error => setListError(errorText(error)));
   }
@@ -174,6 +177,16 @@ function Fridge() {
     const firstBox = ALL_BOXES.find(b => b.shelfId === shelfId);
     if (firstBox) setActiveBoxKey(firstBox.key);
   }
+  function openQuarantineMap() {
+    setQuery('');
+    setView('quarantine');
+    const firstQuarantined = evaluatedItems?.find(({stability}) => stability.quarantined);
+    const parsed = firstQuarantined ? parseSlot(firstQuarantined.item.slot) : null;
+    if (parsed) {
+      setActiveShelf(parsed.shelfId);
+      setActiveBoxKey(parsed.boxKey);
+    }
+  }
 
   async function confirmTask(task: SimulationInventoryPrompt, input: ActionDetails = {}) {
     if (!run?.runId) return;
@@ -244,6 +257,9 @@ function Fridge() {
   const evaluatedItems = items?.map(item => ({item, stability: evaluateVialStability(item, {nowMs})}));
   const quarantinedCount = evaluatedItems?.filter(({stability}) => stability.quarantined).length ?? 0;
   const warningCount = evaluatedItems?.filter(({item, stability}) => item.status !== 'discarded' && stability.severity === 'warning').length ?? 0;
+  const reorderForecasts = items && schedule ? computeReorderForecasts(items, schedule, {nowMs}) : [];
+  const criticalReorderCount = reorderForecasts.filter(f => f.urgency === 'critical').length;
+  const urgentReorderCount = reorderForecasts.filter(f => f.urgency !== 'ok').length;
 
   const occupiedSlots = new Map<string, string>();
   const slotMap = new Map<string, {item: VialRecord; stability: StabilityEvaluation}>();
@@ -273,6 +289,7 @@ function Fridge() {
     sort === 'volume' ? a.item.volume - b.item.volume || a.item.id.localeCompare(b.item.id) :
     sort === 'slot' ? a.item.slot.localeCompare(b.item.slot, undefined, {numeric: true}) :
     sort === 'stability' ? (b.stability.rtFraction - a.stability.rtFraction) || (b.item.freezeThawCycles - a.item.freezeThawCycles) :
+    sort === 'leadTime' ? (b.item.leadTimeDays - a.item.leadTimeDays) || a.item.name.localeCompare(b.item.name, undefined, {numeric: true}) :
     a.item.name.localeCompare(b.item.name, undefined, {numeric: true}) || a.item.id.localeCompare(b.item.id),
   );
 
@@ -324,7 +341,7 @@ function Fridge() {
         </section>}
         {quarantinedCount > 0 && <div className="fr-alarm-banner" role="alert">
           <span><ShieldAlert size={18}/><strong>{quarantinedCount} {quarantinedCount === 1 ? 'vial' : 'vials'} quarantined</strong> — stability limits exceeded. Checkout is blocked.</span>
-          {(effectiveView !== 'list' || filter !== 'quarantine') && <button type="button" onClick={() => {setView('list'); setFilter('quarantine');}}>View Quarantine</button>}
+          {effectiveView !== 'quarantine' && <button type="button" onClick={openQuarantineMap}>Locate in fridge</button>}
         </div>}
         {quarantinedCount === 0 && warningCount > 0 && <div className="fr-warn-banner" role="status">
           <AlertTriangle size={17}/><span><strong>{warningCount} {warningCount === 1 ? 'vial' : 'vials'}</strong> approaching thermal or freeze-thaw limits.</span>
@@ -332,15 +349,16 @@ function Fridge() {
         <div className="fr-top-controls">
           <div className="fr-view-toggle" role="group" aria-label="Inventory view">
             <button type="button" aria-pressed={effectiveView === 'browse'} onClick={() => {setQuery(''); setView('browse');}}><Grid3X3 size={16}/>Browse fridge</button>
-            <button type="button" aria-pressed={effectiveView === 'list'} onClick={() => setView('list')}><List size={16}/>All vials{items ? ` (${items.length})` : ''}</button>
-            <button type="button" className={quarantinedCount > 0 ? 'fr-quarantine-tab' : undefined} aria-pressed={effectiveView === 'list' && filter === 'quarantine'} onClick={() => {setQuery(''); setView('list'); setFilter('quarantine');}}>Quarantine{quarantinedCount ? ` (${quarantinedCount})` : ''}</button>
+            <button type="button" aria-pressed={effectiveView === 'list'} onClick={() => {setQuery(''); setFilter('all'); setView('list');}}><List size={16}/>All vials{items ? ` (${items.length})` : ''}</button>
+            <button type="button" className={quarantinedCount > 0 ? 'fr-quarantine-tab' : undefined} aria-pressed={effectiveView === 'quarantine'} onClick={openQuarantineMap}><ShieldAlert size={16}/>Quarantine{quarantinedCount ? ` (${quarantinedCount})` : ''}</button>
+            <button type="button" className={criticalReorderCount > 0 ? 'fr-quarantine-tab' : urgentReorderCount > 0 ? 'fr-reorder-warn-tab' : undefined} aria-pressed={effectiveView === 'reorder'} onClick={() => {setQuery(''); setView('reorder');}}><ShoppingCart size={16}/>Reorder{urgentReorderCount ? ` (${urgentReorderCount})` : ''}</button>
           </div>
           <label className="fr-search"><Search size={20}/><input aria-label="Search antibody inventory" type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search antibody, target, vendor, box, lot or slot"/></label>
         </div>
 
         {showImport && <form className="fr-card fr-import" onSubmit={importInventory}>
           <strong>Import Excel inventory</strong>
-          <p>Use the 14-column CSV template with hierarchical slots (e.g. S1-R1-B1-A1). Existing vial IDs and occupied slots are rejected.</p>
+          <p>Use the 15-column CSV template with vendor lead times and hierarchical slots (e.g. S1-R1-B1-A1). Existing vial IDs and occupied slots are rejected.</p>
           <a href="./fridge-inventory-template.csv" download>Download CSV template</a>
           {actorField}
           <label>Inventory CSV<input type="file" accept=".csv,text/csv" required onChange={event => setFile(event.currentTarget.files?.[0] ?? null)}/></label>
@@ -350,13 +368,23 @@ function Fridge() {
         {listError && <p className="fr-error" role="alert">{listError} {!items && <button onClick={refreshList}>Retry</button>}</p>}
         {!items && !listError && <p role="status">Loading inventory…</p>}
 
-        {items && effectiveView === 'browse' && <div className="fr-browser" aria-label="Fridge shelf, rack, box and grid browser">
+        {items && (effectiveView === 'browse' || effectiveView === 'quarantine') && (() => {
+          const quarantineOverlay = effectiveView === 'quarantine';
+          return <div className={`fr-browser${quarantineOverlay ? ' fr-quarantine-overlay' : ''}`} aria-label={quarantineOverlay ? 'Quarantine fridge location overlay' : 'Fridge shelf, rack, box and grid browser'}>
+          {quarantineOverlay && <div className="fr-card fr-quarantine-map-bar">
+            <div>
+              <strong>Quarantine location overlay</strong>
+              <p>{quarantinedCount > 0 ? `${quarantinedCount} quarantined ${quarantinedCount === 1 ? 'vial is' : 'vials are'} highlighted in red across the fridge. Select any red shelf, box, or well to inspect or discard.` : 'No quarantined vials currently in the fridge. All active vials are within allowable RT and freeze-thaw limits.'}</p>
+            </div>
+            <button type="button" onClick={() => {setView('list'); setFilter('quarantine');}}>Table view</button>
+          </div>}
           <div className="fr-shelf-tabs" role="group" aria-label="Shelves">
             {FRIDGE_TOPOLOGY.map(shelf => {
               const shelfVials = evaluatedItems?.filter(({item}) => item.status !== 'discarded' && parseSlot(item.slot)?.shelfId === shelf.id) ?? [];
               const shelfQuarantined = shelfVials.filter(({stability}) => stability.quarantined).length;
               const shelfWarn = shelfVials.filter(({stability}) => !stability.quarantined && stability.severity === 'warning').length;
-              return <button key={shelf.id} type="button" className={`fr-shelf-tab${shelf.storageTemp === '-20C' ? ' freezer' : ''}`} aria-pressed={activeShelf === shelf.id} onClick={() => selectShelf(shelf.id)}>
+              const qClass = quarantineOverlay ? (shelfQuarantined > 0 ? ' quarantine-hit' : ' quarantine-muted') : '';
+              return <button key={shelf.id} type="button" className={`fr-shelf-tab${shelf.storageTemp === '-20C' ? ' freezer' : ''}${qClass}`} aria-pressed={activeShelf === shelf.id} onClick={() => selectShelf(shelf.id)}>
                 <span className="fr-shelf-head"><strong>{shelf.id}</strong><em className={`fr-zone-pill ${shelf.storageTemp === '-20C' ? 'freezer' : 'fridge'}`}>{storageTempShort(shelf.storageTemp)}</em></span>
                 <small>{shelf.label}</small>
                 <span className="fr-shelf-meta">{shelfVials.length} vials{shelfQuarantined > 0 ? <strong className="fr-text-alarm"> · {shelfQuarantined} Q</strong> : shelfWarn > 0 ? <strong className="fr-text-warn"> · {shelfWarn} !</strong> : ''}</span>
@@ -374,7 +402,8 @@ function Fridge() {
                   const boxStored = boxVials.filter(({item}) => item.status === 'stored').length;
                   const boxQ = boxVials.filter(({stability}) => stability.quarantined).length;
                   const boxW = boxVials.filter(({stability}) => !stability.quarantined && stability.severity === 'warning').length;
-                  return <button key={key} type="button" className={`fr-box-card${boxQ > 0 ? ' has-alarm' : boxW > 0 ? ' has-warn' : ''}`} aria-pressed={activeBoxKey === key} onClick={() => setActiveBoxKey(key)}>
+                  const qClass = quarantineOverlay ? (boxQ > 0 ? ' quarantine-hit' : ' quarantine-muted') : '';
+                  return <button key={key} type="button" className={`fr-box-card${boxQ > 0 ? ' has-alarm' : boxW > 0 ? ' has-warn' : ''}${qClass}`} aria-pressed={activeBoxKey === key} onClick={() => setActiveBoxKey(key)}>
                     <span className="fr-box-card-head"><Box size={15}/><strong>{box.id} · {box.label}</strong></span>
                     <span className="fr-box-card-meta">
                       <span>{boxStored} / 25 wells</span>
@@ -395,10 +424,15 @@ function Fridge() {
                 <h2>{currentBoxInfo.boxLabel}</h2>
               </div>
               <span className="fr-grid-legend">
-                <span><i className="dot stored"/>Stored</span>
-                <span><i className="dot out"/>Out</span>
-                <span><i className="dot warn"/>Warn</span>
-                <span><i className="dot alarm"/>Quarantine</span>
+                {quarantineOverlay ? <>
+                  <span><i className="dot alarm"/>Quarantined</span>
+                  <span><i className="dot stored"/>Other vials (dimmed)</span>
+                </> : <>
+                  <span><i className="dot stored"/>Stored</span>
+                  <span><i className="dot out"/>Out</span>
+                  <span><i className="dot warn"/>Warn</span>
+                  <span><i className="dot alarm"/>Quarantine</span>
+                </>}
               </span>
             </div>
             <div className="fr-well-grid">
@@ -413,11 +447,12 @@ function Fridge() {
                     entry.stability.quarantined ? 'quarantined' :
                     entry.item.status === 'checked-out' ? 'checked-out' :
                     entry.stability.severity === 'warning' ? 'warning' : 'stored';
+                  const qClass = quarantineOverlay ? (entry?.stability.quarantined ? ' quarantine-hit' : ' quarantine-muted') : '';
                   return <button
                     key={cellSlot}
                     type="button"
                     disabled={!entry}
-                    className={`fr-well ${stateClass}${entry?.item.id === selected ? ' selected' : ''}`}
+                    className={`fr-well ${stateClass}${qClass}${entry?.item.id === selected ? ' selected' : ''}`}
                     aria-label={entry ? `${row}${col}: ${entry.item.id}, ${entry.item.name}, ${stabilityStatusText(entry.item, entry.stability)}` : `${row}${col}: Empty well`}
                     aria-current={entry?.item.id === selected ? 'true' : undefined}
                     onClick={() => entry && open(entry.item.id)}
@@ -432,7 +467,39 @@ function Fridge() {
               </div>)}
             </div>
           </section>
-        </div>}
+        </div>;
+        })()}
+
+        {items && effectiveView === 'reorder' && <section className="fr-reorder" aria-label="Predictive stockouts and reorder forecasts">
+          <div className="fr-card fr-reorder-header">
+            <div>
+              <strong>Predictive stockouts (DES → Fridge App)</strong>
+              {schedule ? <p>Forecasting from LabTwin's constrained <strong>{schedule.horizonDays}-day visible schedule horizon</strong> ({schedule.plateRequiredVolume} µL / 96-well plate) against each vendor's restock lead time.</p>
+                : <p>No experiment schedule synced yet. Open LabTwin to start or reset a simulation run so upcoming scheduled assays feed into this forecast.</p>}
+            </div>
+            {schedule && <span className="fr-tag">{schedule.horizonDays}d horizon</span>}
+          </div>
+          {schedule && reorderForecasts.length === 0 && <div className="fr-empty"><ShoppingCart size={26}/><strong>No scheduled antibody assays</strong><span>Increase antibody arrival rates in LabTwin to generate predictive stockout forecasts.</span></div>}
+          {schedule && reorderForecasts.length > 0 && <div className="fr-reorder-list">
+            {reorderForecasts.map(forecast => <article key={forecast.target} className={`fr-card fr-reorder-card ${forecast.urgency}`}>
+              <div className="fr-reorder-card-head">
+                <span className="fr-reorder-badges">
+                  <strong>Anti-{forecast.target}</strong>
+                  <em className={`fr-tag ${forecast.urgency === 'critical' ? 'alarm' : forecast.urgency === 'reorder' ? 'warn' : ''}`}>
+                    {forecast.urgency === 'critical' ? 'Stockout before restock' : forecast.urgency === 'reorder' ? 'Order soon' : 'Adequate within horizon'}
+                  </em>
+                </span>
+                <button type="button" onClick={() => open(forecast.vialId)}>Inspect {forecast.vialId}</button>
+              </div>
+              <p className="fr-reorder-headline">{forecast.headline}</p>
+              <dl className="fr-reorder-metrics">
+                <div><dt>Target runway</dt><dd>{forecast.targetDaysUntilStockout !== null ? formatDaysShort(forecast.targetDaysUntilStockout) : '—'} <small>({forecast.targetUsableVials} usable · {forecast.targetUsableVolumeUl.toLocaleString()} µL)</small></dd></div>
+                <div><dt>Vendor lead time</dt><dd>{formatLeadTime(forecast.leadTimeDays)} <small>({forecast.vendor})</small></dd></div>
+                <div><dt>Scheduled demand</dt><dd>{forecast.scheduledAssays.toLocaleString()} assays <small>({forecast.assaysPerDay}/day in {forecast.horizonDays}d window)</small></dd></div>
+              </dl>
+            </article>)}
+          </div>}
+        </section>}
 
         {items && effectiveView === 'list' && <>
           <div className="fr-toolbar">
@@ -447,7 +514,7 @@ function Fridge() {
                 <button key={value} className={value === 'quarantine' && quarantinedCount > 0 ? 'fr-quarantine-tab' : undefined} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>,
               )}
             </div>
-            <label className="fr-sort">Sort<select value={sort} onChange={event => setSort(event.target.value)}><option value="name">Antibody A–Z</option><option value="volume">Volume: low first</option><option value="slot">Location</option><option value="stability">RT exposure: high first</option></select></label>
+            <label className="fr-sort">Sort<select value={sort} onChange={event => setSort(event.target.value)}><option value="name">Antibody A–Z</option><option value="volume">Volume: low first</option><option value="slot">Location</option><option value="stability">RT exposure: high first</option><option value="leadTime">Restock lead time: longest first</option></select></label>
           </div>
           {visible && <p className="fr-count" role="status">{visible.length} of {items.length} vials</p>}
           {visible?.length === 0 && <div className="fr-empty"><PackageOpen size={26}/><strong>{filter === 'quarantine' ? 'No quarantined vials' : 'No matching vials'}</strong><span>{filter === 'quarantine' ? 'All active vials are currently within allowable RT exposure and freeze-thaw limits.' : items.length ? 'Try a different search or filter.' : 'Import a CSV to add inventory.'}</span></div>}
@@ -456,7 +523,7 @@ function Fridge() {
             <tbody>{visible?.map(({item, stability}) => <tr key={item.id} className={`${item.id === selected ? 'fr-selected-row' : ''} ${stability.quarantined ? 'fr-quarantined-row' : stability.severity === 'warning' && item.status !== 'discarded' ? 'fr-warning-row' : ''}`}>
               <td><button onClick={() => open(item.id)} disabled={busy} aria-current={item.id === selected ? 'true' : undefined}>
                 <strong>{item.name}</strong>
-                <small>{item.id}{item.vendor ? ` · ${item.vendor}` : ''} · Lot {item.lot} · <span className={`fr-zone-pill ${item.storageTemp === '-20C' ? 'freezer' : 'fridge'}`}>{storageTempShort(item.storageTemp)}</span></small>
+                <small>{item.id}{item.vendor ? ` · ${item.vendor}` : ''} · {formatLeadTime(item.leadTimeDays)} restock · Lot {item.lot} · <span className={`fr-zone-pill ${item.storageTemp === '-20C' ? 'freezer' : 'fridge'}`}>{storageTempShort(item.storageTemp)}</span></small>
               </button></td>
               <td>
                 <strong>{item.status === 'stored' ? formatSlotShort(item.slot) : item.holder ?? '—'}</strong>
@@ -471,7 +538,7 @@ function Fridge() {
             {visible?.map(({item, stability}) => <li key={item.id}>
               <button className={`fr-result ${stability.quarantined ? 'fr-quarantined-row' : ''}`} onClick={() => open(item.id)} disabled={busy} aria-current={item.id === selected ? 'true' : undefined}>
                 <span className={`fr-vial-icon ${stability.quarantined ? 'quarantined' : item.status}`} aria-hidden="true">{stability.quarantined ? <ShieldAlert size={20}/> : <FlaskConical size={20}/>}</span>
-                <span className="fr-result-name"><strong>{item.name}</strong><small>{item.id}{item.vendor ? ` · ${item.vendor}` : ''} · {storageTempShort(item.storageTemp)} · RT {formatDuration(stability.effectiveRtSeconds)}/{formatDuration(item.maxRtSeconds)}</small></span>
+                <span className="fr-result-name"><strong>{item.name}</strong><small>{item.id}{item.vendor ? ` · ${item.vendor}` : ''} · {formatLeadTime(item.leadTimeDays)} restock · {storageTempShort(item.storageTemp)}</small></span>
                 <span className="fr-result-location"><strong>{item.status === 'stored' ? formatSlotShort(item.slot) : item.holder ? `With ${item.holder}` : statusLabels[item.status]}</strong><small>{quantity(item.volume)} · {stabilityStatusText(item, stability)}</small></span>
               </button>
             </li>)}
@@ -522,6 +589,7 @@ function Fridge() {
           <dl className="fr-metadata">
             <div><dt>Target</dt><dd>{vial.target}</dd></div>
             <div><dt>Vendor</dt><dd>{vial.vendor || 'Unspecified'}</dd></div>
+            <div><dt>Restock lead time</dt><dd>{formatLeadTime(vial.leadTimeDays)}</dd></div>
             <div><dt>Format</dt><dd>{formatLabels[vial.format]}</dd></div>
             <div><dt>Required zone</dt><dd>{storageTempLabel(vial.storageTemp)}</dd></div>
             <div><dt>Lot</dt><dd>{vial.lot}</dd></div>

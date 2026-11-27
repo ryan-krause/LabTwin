@@ -51,11 +51,12 @@ async function syncInventory(poll = false) {
     amount: action.amount,
     rejection: action.rejection,
   }));
-  const signature = JSON.stringify(prompts);
+  const schedule = sim.upcomingSchedule();
+  const signature = JSON.stringify({prompts, targets: schedule.targets, horizonDays: schedule.horizonDays});
   const changed = cursor !== sim.inventoryUpdates.length || signature !== lastPrompts;
   if (!poll && !changed) return false;
   const result = await inventory<{cursor: number; submitted: number[]}>('sync', {
-    runId, start: cursor, updates: sim.inventoryUpdates.slice(cursor), prompts,
+    runId, start: cursor, updates: sim.inventoryUpdates.slice(cursor), prompts, schedule,
   });
   if (!result) throw new Error('LabTwin inventory response was empty.');
   cursor = result.cursor;
@@ -77,8 +78,9 @@ async function handle(command: Command) {
     runId = result?.runId ?? null;
     sim = next;
     cursor = 0;
-    lastPrompts = '[]';
+    lastPrompts = '';
     initialized = true;
+    await syncInventory();
     publish(true);
     return;
   }

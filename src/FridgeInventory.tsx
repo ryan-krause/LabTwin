@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {
   alertLabels, ALL_BOXES, BOX_COLS, BOX_ROWS, formatDuration, formatLabels,
-  formatSlotBreadcrumb, FRIDGE_TOPOLOGY, parseSlot, slotStorageTemp,
+  formatLeadTime, formatSlotBreadcrumb, FRIDGE_TOPOLOGY, parseSlot, slotStorageTemp,
   storageTempLabel, storageTempShort,
 } from './fridge/model';
 import type {Snapshot} from './simulation/engine';
@@ -48,6 +48,7 @@ export default function FridgeInventory({snapshot, kind}: {snapshot: Snapshot; k
       mismatch: vial.location !== vial.recordedLocation || vial.volume !== vial.recordedVolume || (vial.location === 'fridge' && vial.actualSlot !== vial.recordedSlot) || phys.quarantined !== rec.quarantined,
       fields: [
         ['Vendor', vial.vendor || 'Unspecified'],
+        ['Restock lead time', formatLeadTime(vial.leadTimeDays)],
         ['Actual location', location(vial.location)],
         ['Recorded location', location(vial.recordedLocation)],
         ['Actual slot', `${formatSlotBreadcrumb(vial.actualSlot)} (${storageTempShort(slotStorageTemp(vial.actualSlot))})`],

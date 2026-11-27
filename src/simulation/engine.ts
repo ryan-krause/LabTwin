@@ -1,8 +1,8 @@
 import {
   createDemoInventory, custodyConflict, evaluateVialStability, parseSlot, slotStorageTemp,
   STORAGE_SLOTS,
-  type ReagentFormat, type SimulationInventoryUpdate, type StabilityEvaluation,
-  type StorageTemp, type VialAction,
+  type ReagentFormat, type SimulationInventoryUpdate, type SimulationSchedule,
+  type StabilityEvaluation, type StorageTemp, type VialAction,
 } from '../fridge/model';
 import {reserveDeparture} from './traffic';
 import {aisleRoute, distance, specimenRoute, BAY_WORKSTATIONS, BENCHES, FRIDGE, INSTRUMENT, WASTE, CHEMISTRY_WASTE, type Point, type SpecimenStop} from './layout';
@@ -18,6 +18,7 @@ export interface Vial {
   name: string;
   target: string;
   vendor: string;
+  leadTimeDays: number;
   lot: string;
   slot: string;
   actualSlot: string;
@@ -57,6 +58,7 @@ export interface Snapshot {
   activeWarnings: number; activeAlarms: number; physicalAlarms: number; falseAlarms: number;
   quarantinedVials: number; quarantineDisposed: number; compromisedAssays: number;
   lowVolumeSkips: number; abortedPlates: number;
+  schedule: SimulationSchedule;
   instrument: string[]; instrumentQueue: string[]; fridgeQueue: string[];
 }
 interface Scheduled { time: number; order: number; kind: string; scientistId: string }
@@ -123,7 +125,7 @@ export class LabSimulation {
     }
     this.vials = createDemoInventory().map(v => {
       const base: Vial = {
-        id: v.id, name: v.name, target: v.target, vendor: v.vendor, lot: v.lot, slot: v.slot,
+        id: v.id, name: v.name, target: v.target, vendor: v.vendor, leadTimeDays: v.leadTimeDays, lot: v.lot, slot: v.slot,
         actualSlot: v.slot, recordedSlot: v.slot,
         volume: v.volume, recordedVolume: v.volume,
         initialVolume: v.initialVolume, assayVolume: v.assayVolume,
@@ -788,6 +790,29 @@ export class LabSimulation {
     this.time = end;
   }
 
+  upcomingSchedule(): SimulationSchedule {
+    const horizonDays = this.config.scheduleHorizonDays;
+    const futurePerTarget = Math.floor(this.config.antibodyArrivalRate * 24 * horizonDays);
+    const targets = ANTIBODY_TARGETS.map(target => {
+      const queued = this.requests.filter(r =>
+        r.kind === 'antibody' && r.target === target && r.completedAt === null && !r.stockout,
+      ).length;
+      const scheduledAssays = queued + futurePerTarget;
+      return {
+        target,
+        scheduledAssays,
+        requiredVolumeUl: this.config.plateRequiredVolume,
+        assaysPerDay: Number((scheduledAssays / horizonDays).toFixed(2)),
+      };
+    });
+    return {
+      simTimeSeconds: this.time,
+      horizonDays,
+      plateRequiredVolume: this.config.plateRequiredVolume,
+      targets,
+    };
+  }
+
   snapshot(): Snapshot {
     for (const v of this.vials) this.refreshStability(v);
     const accuracy = this.vials.filter(v => v.location === v.recordedLocation && v.volume === v.recordedVolume && (v.location !== 'fridge' || v.actualSlot === v.recordedSlot)).length / this.vials.length;
@@ -814,6 +839,7 @@ export class LabSimulation {
       scans: this.scans, skipped: this.skipped, rejected: this.rejected, discarded: this.discarded, accuracy,
       activeWarnings, activeAlarms, physicalAlarms, falseAlarms, quarantinedVials, quarantineDisposed: this.quarantineDisposed, compromisedAssays: this.compromisedAssays,
       lowVolumeSkips: this.lowVolumeSkips, abortedPlates: this.abortedPlates,
+      schedule: this.upcomingSchedule(),
       instrument: this.instrument, instrumentQueue: this.instrumentQueue, fridgeQueue: this.fridgeQueue,
     });
   }

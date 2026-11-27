@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {slotStorageTemp} from '../fridge/model';
+import {computeReorderForecasts, slotStorageTemp} from '../fridge/model';
 import {LabSimulation,FRIDGE,INSTRUMENT} from './engine';
 import {DEFAULT_CONFIG,validateConfig} from './config';
 import {reserveDeparture,STAFF_CLEARANCE} from './traffic';
@@ -402,4 +402,42 @@ test('pre-plate volume check skips under-volume vials and prevents aborted 96-we
   const uncheckedSnap=unchecked.snapshot();
   assert.ok(uncheckedSnap.abortedPlates>0,'Expected aborted 96-well plates when volume is not checked before starting');
   assert.ok(uncheckedSnap.events.some(e=>e.action.includes('96-well plate aborted')));
+});
+
+
+test('predictive stockout forecasts compare constrained schedule horizon against vendor lead time', () => {
+  const sim = new LabSimulation(42, {
+    ...DEFAULT_CONFIG,
+    antibodyArrivalRate: 0.5, // 12 assays/day per target
+    plateRequiredVolume: 50,
+    scheduleHorizonDays: 7,
+  });
+  const snap = sim.snapshot();
+  assert.equal(snap.schedule.horizonDays, 7);
+  assert.equal(snap.schedule.targets.length, 3);
+  const cd3 = snap.schedule.targets.find(t => t.target === 'CD3')!;
+  assert.equal(cd3.scheduledAssays, 84); // 0.5 * 24 * 7
+
+  // Construct a scenario where stockout is in 6 days (< 10-day vendor lead time) within a 7-day horizon -> critical
+  const constrainedVials = [{
+    ...sim.vials.find(v => v.id === 'AB-001')!,
+    status: 'stored' as const,
+    checkedOutAt: null,
+    revision: 0,
+    volume: 300, // 6 assays @ 50 uL = 6 days @ 1 assay/day
+    leadTimeDays: 10,
+  }];
+  const schedule = {
+    simTimeSeconds: 0,
+    horizonDays: 7,
+    plateRequiredVolume: 50,
+    targets: [{target: 'CD3', scheduledAssays: 7, requiredVolumeUl: 50, assaysPerDay: 1}],
+  };
+  const critical = computeReorderForecasts(constrainedVials, schedule);
+  assert.equal(critical[0].urgency, 'critical');
+  assert.match(critical[0].headline, /will stock out in 6 days based on 7 scheduled assays, but vendor lead time is 10 days/);
+
+  // Constraining the schedule horizon to 3 days hides a day-6 stockout (we don't know the future beyond 3 days!)
+  const shortHorizon = computeReorderForecasts(constrainedVials, {...schedule, horizonDays: 3, targets: [{target: 'CD3', scheduledAssays: 3, requiredVolumeUl: 50, assaysPerDay: 1}]});
+  assert.equal(shortHorizon[0].urgency, 'ok');
 });

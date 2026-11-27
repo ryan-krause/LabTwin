@@ -1,1 +1,1 @@
-id,name,target,vendor,lot,slot,volume_ul,storage_temp,format,assay_volume_ul,max_rt_hours,max_freeze_thaw,prior_rt_hours,prior_freeze_thaw
+id,name,target,vendor,lead_time_days,lot,slot,volume_ul,storage_temp,format,assay_volume_ul,max_rt_hours,max_freeze_thaw,prior_rt_hours,prior_freeze_thaw

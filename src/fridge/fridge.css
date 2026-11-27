@@ -312,3 +312,47 @@ button.fr-danger, button.fr-danger:hover { background: #a13030; }
 .fr-picker-cell.home { border-color: #79ad9c; background: #f2f9f6; }
 .fr-picker-cell.occupied { background: #eef1ef; color: #97a39e; cursor: not-allowed; opacity: .6; }
 .fr-picker-cell.selected { background: var(--fr-accent); color: #fff; border-color: var(--fr-accent); }
+
+
+/* Reorder / predictive stockouts tab */
+.fr-reorder-warn-tab { border-color: #dfbe74 !important; background: #fff9ea !important; color: #7c5214 !important; }
+.fr-reorder-warn-tab[aria-pressed=true] { background: #b57b1b !important; color: #fff !important; border-color: #b57b1b !important; }
+.fr-reorder { display: grid; gap: 12px; margin-bottom: 14px; }
+.fr-reorder-header { padding: 14px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.fr-reorder-header p { margin: 4px 0 0; font-size: .84rem; color: var(--fr-muted); line-height: 1.45; }
+.fr-reorder-list { display: grid; gap: 10px; }
+.fr-reorder-card { padding: 14px; display: grid; gap: 10px; border-left: 4px solid var(--fr-accent); }
+.fr-reorder-card.critical { border-left-color: #b43430; background: #fff8f7; }
+.fr-reorder-card.reorder { border-left-color: #c5881e; background: #fffcf4; }
+.fr-reorder-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fr-reorder-badges { display: inline-flex; align-items: center; gap: 8px; }
+.fr-reorder-card-head button { min-height: 32px; padding: 4px 10px; font-size: .8rem; }
+.fr-reorder-headline { margin: 0; font-size: .9rem; font-weight: 600; color: var(--fr-ink); line-height: 1.45; }
+.fr-reorder-card.critical .fr-reorder-headline { color: #8c2624; }
+.fr-reorder-metrics { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; padding-top: 8px; border-top: 1px solid var(--fr-border); }
+.fr-reorder-metrics dt { font-size: .72rem; color: var(--fr-muted); text-transform: uppercase; letter-spacing: .04em; }
+.fr-reorder-metrics dd { margin: 2px 0 0; font-size: .84rem; font-weight: 650; }
+.fr-reorder-metrics dd small { font-weight: 400; color: var(--fr-muted); }
+
+
+/* Quarantine location overlay in Browse fridge UI */
+.fr-quarantine-map-bar {
+  padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  background: #fff4f3; border-color: #eab9b4;
+}
+.fr-quarantine-map-bar strong { color: #8c2624; }
+.fr-quarantine-map-bar p { margin: 3px 0 0; font-size: .82rem; color: #7a3c3a; }
+.fr-quarantine-map-bar button { min-height: 34px; padding: 5px 11px; font-size: .8rem; }
+.fr-quarantine-overlay .fr-shelf-tab.quarantine-hit,
+.fr-quarantine-overlay .fr-box-card.quarantine-hit {
+  background: #fde6e4; border-color: #c23934; box-shadow: inset 0 0 0 1px #c23934;
+}
+.fr-quarantine-overlay .fr-shelf-tab.quarantine-muted,
+.fr-quarantine-overlay .fr-box-card.quarantine-muted { opacity: .5; }
+.fr-quarantine-overlay .fr-well.quarantine-muted { opacity: .35; }
+.fr-quarantine-overlay .fr-well.quarantine-hit {
+  background: #c23934; border-color: #93211d; color: #fff; box-shadow: 0 0 0 2px rgba(194, 57, 52, .25);
+}
+.fr-quarantine-overlay .fr-well.quarantine-hit .fr-well-coord,
+.fr-quarantine-overlay .fr-well.quarantine-hit strong,
+.fr-quarantine-overlay .fr-well.quarantine-hit small { color: #fff; }

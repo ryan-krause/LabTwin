@@ -6,6 +6,7 @@ export interface ScenarioConfig {
   plateRequiredVolume: number; checkVolumeBeforePlate: boolean;
   antibodyArrivalRate: number; flowArrivalRate: number; ddpcrArrivalRate: number; microscopyArrivalRate: number; histologyArrivalRate: number;
   quarantineDispositionPerDay: number;
+  scheduleHorizonDays: number;
   thawThresholdSeconds: number; rtWarningFraction: number; benchReturnDelaySeconds: number; blockAlarmedVials: boolean;
   seed: number; evidenceNote: string;
 }
@@ -19,6 +20,7 @@ export const DEFAULT_CONFIG: ScenarioConfig = {
   seed: 42, evidenceNote: '',
   antibodyArrivalRate: 60, flowArrivalRate: 30, ddpcrArrivalRate: 20, microscopyArrivalRate: 15, histologyArrivalRate: 6,
   quarantineDispositionPerDay: 1,
+  scheduleHorizonDays: 7,
   thawThresholdSeconds: 120, rtWarningFraction: .75, benchReturnDelaySeconds: 0, blockAlarmedVials: true,
 };
 
@@ -45,6 +47,7 @@ export const CONFIG_FIELDS: {key: NumericConfigKey; label: string; unit: string;
   {key: 'microscopyArrivalRate', label: 'Microscopy', unit: 'requests/hour', min: 0, max: 120, step: .5, group: 'Workflow arrival rates'},
   {key: 'histologyArrivalRate', label: 'H&E staining', unit: 'requests/hour', min: 0, max: 120, step: .5, group: 'Workflow arrival rates'},
   {key: 'quarantineDispositionPerDay', label: 'Disposition quarantine', unit: 'runs/day', min: 0, max: 48, step: .5, group: 'Workflow arrival rates'},
+  {key: 'scheduleHorizonDays', label: 'Visible experiment schedule horizon', unit: 'days', min: 1, max: 14, step: 1, group: 'Workflow arrival rates'},
   {key: 'seed', label: 'Random seed', unit: 'integer', min: 0, max: 4294967195, step: 1, group: 'Simulation'},
 ];
 

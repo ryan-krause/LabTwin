@@ -268,12 +268,30 @@ export interface VialRecord extends VialStabilityFields {
   name: string;
   target: string;
   vendor: string;
+  leadTimeDays: number;
   lot: string;
   slot: string;
   volume: number;
   status: VialStatus;
   holder: string | null;
   revision: number;
+}
+
+export function defaultLeadTimeDays(vendor: string, format: ReagentFormat): number {
+  const v = vendor.toLowerCase();
+  if (v.includes('biolegend')) return format === 'purified-carrier-free' ? 3 : 2;
+  if (v.includes('bd biosciences')) return format === 'tandem-conjugate' ? 4 : 3;
+  if (v.includes('thermo fisher')) return format === 'tandem-conjugate' ? 3 : 2;
+  if (v.includes('miltenyi')) return 5;
+  if (v.includes('bio x cell')) return 5;
+  if (v.includes('abcam')) return 4;
+  if (v.includes('r&d systems')) return 4;
+  if (v.includes('cell signaling')) return 2;
+  return format === 'purified-carrier-free' ? 5 : 3;
+}
+
+export function formatLeadTime(days: number): string {
+  return days === 1 ? '1 day' : `${days} days`;
 }
 
 export interface StabilityEvaluation {
@@ -403,6 +421,7 @@ interface DemoVialSpec {
   name: string;
   target: string;
   vendor: string;
+  leadTimeDays?: number;
   lot: string;
   slot: string;
   format: ReagentFormat;
@@ -490,7 +509,7 @@ export function createDemoInventory(): VialRecord[] {
     {id: 'AB-058', name: 'Anti-CD28 Purified (CD28.2)', target: 'CD28', vendor: 'BioLegend', lot: 'LT-310', slot: 'S3-R1-B1-B1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
     {id: 'AB-059', name: 'Anti-PD-L1 Purified (10F.9G2)', target: 'PD-L1', vendor: 'Bio X Cell', lot: 'LT-311', slot: 'S3-R1-B1-B2', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 25, maxRtHours: 16, maxFreezeThaw: 3},
     {id: 'AB-060', name: 'Anti-CD8a Purified (OKT8)', target: 'CD8a', vendor: 'Bio X Cell', lot: 'LT-312', slot: 'S3-R1-B1-B3', format: 'purified-carrier-free', storageTemp: '-20C', volume: 500, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
-    {id: 'AB-061', name: 'Anti-CTLA-4 Purified (Ipilimumab biosim)', target: 'CTLA-4', vendor: 'Bio X Cell', lot: 'LT-313', slot: 'S3-R1-B1-C1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 250, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
+    {id: 'AB-061', name: 'Anti-CTLA-4 Purified (Ipilimumab biosim)', target: 'CTLA-4', vendor: 'Bio X Cell', leadTimeDays: 7, lot: 'LT-313', slot: 'S3-R1-B1-C1', format: 'purified-carrier-free', storageTemp: '-20C', volume: 250, assayVolume: 20, maxRtHours: 16, maxFreezeThaw: 3},
     {id: 'AB-062', name: 'Anti-CD20 Purified', target: 'CD20', vendor: 'BioLegend', lot: 'LT-314', slot: 'S3-R1-B1-C2', format: 'purified', storageTemp: '-20C', volume: 500, assayVolume: 25, maxRtHours: 24, maxFreezeThaw: 5},
 
     // ── S3-R1-B2: ELISA / Cytokine Pairs (−20 °C) — 6 vials ──────────────────────
@@ -522,6 +541,7 @@ export function createDemoInventory(): VialRecord[] {
     name: spec.name,
     target: spec.target,
     vendor: spec.vendor,
+    leadTimeDays: spec.leadTimeDays ?? defaultLeadTimeDays(spec.vendor, spec.format),
     lot: spec.lot,
     slot: spec.slot,
     volume: spec.volume,
@@ -650,10 +670,146 @@ export interface SimulationInventoryPrompt {
   rejection: string | null;
 }
 
+export interface ScheduledTargetDemand {
+  target: string;
+  scheduledAssays: number;
+  requiredVolumeUl: number;
+  assaysPerDay: number;
+}
+
+export interface SimulationSchedule {
+  simTimeSeconds: number;
+  horizonDays: number;
+  plateRequiredVolume: number;
+  targets: ScheduledTargetDemand[];
+}
+
+export type ReorderUrgency = 'critical' | 'reorder' | 'ok';
+
+export interface ReorderForecast {
+  target: string;
+  vialId: string;
+  vialName: string;
+  lot: string;
+  vendor: string;
+  leadTimeDays: number;
+  vialVolumeUl: number;
+  targetUsableVolumeUl: number;
+  targetUsableVials: number;
+  scheduledAssays: number;
+  assaysPerDay: number;
+  horizonDays: number;
+  vialDaysUntilStockout: number | null;
+  targetDaysUntilStockout: number | null;
+  urgency: ReorderUrgency;
+  headline: string;
+}
+
+export function formatDaysShort(days: number): string {
+  if (days <= 0) return '0 days';
+  if (days < 1) {
+    const hours = Math.max(1, Math.round(days * 24));
+    return hours === 1 ? '1 hour' : `${hours} hours`;
+  }
+  const rounded = days < 10 ? Number(days.toFixed(1)) : Math.round(days);
+  return rounded === 1 ? '1 day' : `${rounded} days`;
+}
+
+export function computeReorderForecasts(
+  vials: VialRecord[],
+  schedule: SimulationSchedule,
+  options: {nowMs?: number} = {},
+): ReorderForecast[] {
+  const nowMs = options.nowMs ?? Date.now();
+  const forecasts: ReorderForecast[] = [];
+
+  for (const demand of schedule.targets) {
+    const targetVials = vials.filter(v => v.target === demand.target && v.status !== 'discarded');
+    const usable = targetVials.filter(v => {
+      const stability = evaluateVialStability(v, {nowMs});
+      const req = Math.max(v.assayVolume, demand.requiredVolumeUl);
+      return !stability.quarantined && v.volume >= req;
+    });
+    // Prefer active working boxes before unopened backup boxes (mirrors engine selection)
+    usable.sort((a, b) => {
+      const aBackup = parseSlot(a.slot)?.backup ? 1 : 0;
+      const bBackup = parseSlot(b.slot)?.backup ? 1 : 0;
+      return aBackup - bBackup || a.id.localeCompare(b.id);
+    });
+
+    const representative = usable[0] ?? targetVials[0];
+    if (!representative) continue;
+
+    const reqPerAssay = Math.max(representative.assayVolume, demand.requiredVolumeUl);
+    const vialAssaysLeft = usable[0] ? Math.floor(usable[0].volume / reqPerAssay) : 0;
+    const targetUsableVolumeUl = usable.reduce((sum, v) => sum + v.volume, 0);
+    const targetAssaysLeft = usable.reduce((sum, v) => sum + Math.floor(v.volume / Math.max(v.assayVolume, demand.requiredVolumeUl)), 0);
+
+    const assaysPerDay = demand.assaysPerDay;
+    const vialDaysUntilStockout = assaysPerDay > 0 ? vialAssaysLeft / assaysPerDay : null;
+    const targetDaysUntilStockout = assaysPerDay > 0 ? targetAssaysLeft / assaysPerDay : null;
+    const leadTimeDays = representative.leadTimeDays;
+    const horizonDays = schedule.horizonDays;
+
+    // Only forecast stockouts that fall within the constrained visible schedule horizon!
+    const visibleStockout = targetDaysUntilStockout !== null && targetDaysUntilStockout <= horizonDays;
+    const vialVisibleStockout = vialDaysUntilStockout !== null && vialDaysUntilStockout <= horizonDays;
+
+    let urgency: ReorderUrgency = 'ok';
+    let headline: string;
+
+    if (targetAssaysLeft === 0 && demand.scheduledAssays > 0) {
+      urgency = 'critical';
+      headline = `${representative.name} (Lot ${representative.lot}) is stocked out for ${demand.scheduledAssays} scheduled assays (${horizonDays}-day window); vendor lead time is ${formatLeadTime(leadTimeDays)}.`;
+    } else if (visibleStockout && targetDaysUntilStockout! <= leadTimeDays) {
+      urgency = 'critical';
+      headline = `${representative.name} (Lot ${representative.lot}) will stock out in ${formatDaysShort(targetDaysUntilStockout!)} based on ${demand.scheduledAssays} scheduled assays, but vendor lead time is ${formatLeadTime(leadTimeDays)}.`;
+    } else if (vialVisibleStockout && vialDaysUntilStockout! <= leadTimeDays) {
+      urgency = 'reorder';
+      headline = `Active vial ${representative.name} (Lot ${representative.lot}) will deplete in ${formatDaysShort(vialDaysUntilStockout!)} (${formatLeadTime(leadTimeDays)} lead time); ${usable.length - 1} backup ${usable.length - 1 === 1 ? 'vial covers' : 'vials cover'} ${formatDaysShort(targetDaysUntilStockout ?? 0)} total.`;
+    } else if (visibleStockout) {
+      urgency = 'reorder';
+      headline = `${representative.name} (Lot ${representative.lot}) is projected to stock out in ${formatDaysShort(targetDaysUntilStockout!)} within the ${horizonDays}-day schedule (vendor lead time: ${formatLeadTime(leadTimeDays)}).`;
+    } else {
+      urgency = 'ok';
+      headline = demand.scheduledAssays === 0
+        ? `No assays scheduled for Anti-${demand.target} in the next ${horizonDays} ${horizonDays === 1 ? 'day' : 'days'}.`
+        : `Adequate stock for all ${demand.scheduledAssays} scheduled assays across the visible ${horizonDays}-day horizon.`;
+    }
+
+    forecasts.push({
+      target: demand.target,
+      vialId: representative.id,
+      vialName: representative.name,
+      lot: representative.lot,
+      vendor: representative.vendor,
+      leadTimeDays,
+      vialVolumeUl: usable[0]?.volume ?? representative.volume,
+      targetUsableVolumeUl,
+      targetUsableVials: usable.length,
+      scheduledAssays: demand.scheduledAssays,
+      assaysPerDay,
+      horizonDays,
+      vialDaysUntilStockout,
+      targetDaysUntilStockout,
+      urgency,
+      headline,
+    });
+  }
+
+  const rank: Record<ReorderUrgency, number> = {critical: 0, reorder: 1, ok: 2};
+  return forecasts.sort((a, b) =>
+    rank[a.urgency] - rank[b.urgency] ||
+    (a.targetDaysUntilStockout ?? Infinity) - (b.targetDaysUntilStockout ?? Infinity) ||
+    a.target.localeCompare(b.target),
+  );
+}
+
 export interface SimulationInventoryState {
   runId: string | null;
   prompts: SimulationInventoryPrompt[];
   submitted: number[];
+  schedule?: SimulationSchedule | null;
 }
 
 export function simulationActionError(prompt: SimulationInventoryPrompt, details: ActionDetails) {

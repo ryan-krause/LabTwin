@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {parse} from 'csv-parse/sync';
 import {
-  actionLabels, createDemoInventory, custodyConflict, defaultStabilityForTemp,
+  actionLabels, createDemoInventory, custodyConflict, defaultLeadTimeDays, defaultStabilityForTemp,
   DEFAULT_PILOT_THAW_SECONDS, evaluateVialStability, isValidSlot, simulationActionError,
   slotStorageTemp, VIAL_PATTERN,
   type InventoryEvent, type ReagentFormat, type SimulationInventoryPrompt,
@@ -18,14 +18,14 @@ class RequestError extends Error {
 }
 
 const csvColumns = [
-  'id', 'name', 'target', 'vendor', 'lot', 'slot', 'volume_ul',
+  'id', 'name', 'target', 'vendor', 'lead_time_days', 'lot', 'slot', 'volume_ul',
   'storage_temp', 'format', 'assay_volume_ul', 'max_rt_hours', 'max_freeze_thaw', 'prior_rt_hours', 'prior_freeze_thaw',
 ];
 const validFormats = new Set<ReagentFormat>(['tandem-conjugate', 'conjugate', 'purified', 'purified-carrier-free']);
 const validTemps = new Set<StorageTemp>(['4C', '-20C']);
 
 const vialSelect = `
-  id, name, target, vendor, lot, slot, volume, status, holder, revision,
+  id, name, target, vendor, lead_time_days AS leadTimeDays, lot, slot, volume, status, holder, revision,
   format, storage_temp AS storageTemp, initial_volume AS initialVolume, assay_volume AS assayVolume,
   max_rt_seconds AS maxRtSeconds, max_freeze_thaw AS maxFreezeThaw,
   rt_seconds AS rtSeconds, freeze_thaw_cycles AS freezeThawCycles, checked_out_at AS checkedOutAt
@@ -126,6 +126,7 @@ export function openFridge(
     PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS vials (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL, vendor TEXT NOT NULL DEFAULT '',
+      lead_time_days INTEGER NOT NULL DEFAULT 3 CHECK(lead_time_days >= 0),
       lot TEXT NOT NULL, slot TEXT NOT NULL, volume REAL NOT NULL CHECK(volume >= 0),
       status TEXT NOT NULL CHECK(status IN ('stored','checked-out','discarded')),
       holder TEXT, revision INTEGER NOT NULL DEFAULT 0,
@@ -151,7 +152,8 @@ export function openFridge(
   if (simulation) db.exec(`
     CREATE TABLE IF NOT EXISTS simulation_run (
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), run_id TEXT NOT NULL,
-      cursor INTEGER NOT NULL, prompts TEXT NOT NULL, submitted TEXT NOT NULL
+      cursor INTEGER NOT NULL, prompts TEXT NOT NULL, submitted TEXT NOT NULL,
+      schedule TEXT NOT NULL DEFAULT 'null'
     );
   `);
   else db.exec("CREATE UNIQUE INDEX IF NOT EXISTS one_vial_per_slot ON vials(slot) WHERE status = 'stored';");
@@ -168,16 +170,16 @@ export function openFridge(
     }
   }
 
-  db.exec('PRAGMA user_version=4');
+  db.exec('PRAGMA user_version=5');
 
   const get = db.prepare(`SELECT ${vialSelect} FROM vials WHERE id = ?`);
   const getVial = (id: string) => get.get(id) as VialRecord | undefined;
   const insert = db.prepare(`
     INSERT INTO vials(
-      id, name, target, vendor, lot, slot, volume, status,
+      id, name, target, vendor, lead_time_days, lot, slot, volume, status,
       format, storage_temp, initial_volume, assay_volume,
       max_rt_seconds, max_freeze_thaw, rt_seconds, freeze_thaw_cycles, checked_out_at
-    ) VALUES(?,?,?,?,?,?,?,'stored',?,?,?,?,?,?,?,?,?)
+    ) VALUES(?,?,?,?,?,?,?,?,'stored',?,?,?,?,?,?,?,?,?)
   `);
   const audit = db.prepare(`
     INSERT INTO inventory_events(
@@ -192,7 +194,7 @@ export function openFridge(
   `);
 
   type AddableVial = Pick<VialRecord, 'id' | 'name' | 'target' | 'lot' | 'slot' | 'volume'> &
-    Partial<Pick<VialRecord, 'vendor' | 'format' | 'storageTemp' | 'initialVolume' | 'assayVolume' | 'maxRtSeconds' | 'maxFreezeThaw' | 'rtSeconds' | 'freezeThawCycles' | 'checkedOutAt'>>;
+    Partial<Pick<VialRecord, 'vendor' | 'leadTimeDays' | 'format' | 'storageTemp' | 'initialVolume' | 'assayVolume' | 'maxRtSeconds' | 'maxFreezeThaw' | 'rtSeconds' | 'freezeThawCycles' | 'checkedOutAt'>>;
 
   function add(vial: AddableVial, actor: string) {
     if (getVial(vial.id)) throw new RequestError(409, `Vial ${vial.id} already exists.`);
@@ -201,6 +203,7 @@ export function openFridge(
     const storageTemp = vial.storageTemp ?? slotStorageTemp(vial.slot);
     const defaults = defaultStabilityForTemp(storageTemp);
     const format = vial.format ?? defaults.format;
+    const leadTimeDays = vial.leadTimeDays ?? defaultLeadTimeDays(vendor, format);
     const initialVolume = vial.initialVolume ?? vial.volume;
     const assayVolume = vial.assayVolume ?? defaults.assayVolume;
     const maxRtSeconds = vial.maxRtSeconds ?? defaults.maxRtSeconds;
@@ -209,7 +212,7 @@ export function openFridge(
     const freezeThawCycles = vial.freezeThawCycles ?? 0;
     const checkedOutAt = vial.checkedOutAt ?? null;
     insert.run(
-      vial.id, vial.name, vial.target, vendor, vial.lot, vial.slot, vial.volume,
+      vial.id, vial.name, vial.target, vendor, leadTimeDays, vial.lot, vial.slot, vial.volume,
       format, storageTemp, initialVolume, assayVolume,
       maxRtSeconds, maxFreezeThaw, rtSeconds, freezeThawCycles, checkedOutAt,
     );
@@ -347,6 +350,7 @@ export function openFridge(
           const rawName = cell(row, 'name');
           const rawTarget = cell(row, 'target');
           const rawVendor = cell(row, 'vendor');
+          const rawLeadTime = cell(row, 'lead_time_days');
           const rawLot = cell(row, 'lot');
           const rawSlot = cell(row, 'slot');
           const rawVolume = cell(row, 'volume_ul');
@@ -380,12 +384,16 @@ export function openFridge(
           const rtSeconds = rawPriorRt ? nonNegNumber(Number(rawPriorRt), 'prior RT hours', 0, 8760) * 3600 : 0;
           const freezeThawCycles = rawPriorFt ? nonNegInt(Number(rawPriorFt), 'prior freeze-thaw cycles', 100) : 0;
           const vendor = rawVendor ? field(rawVendor, 'a vendor') : '';
+          const leadTimeDays = rawLeadTime !== undefined && rawLeadTime !== ''
+            ? nonNegInt(Number(rawLeadTime), 'vendor lead time (days)', 365)
+            : defaultLeadTimeDays(vendor, format);
 
           add({
             id,
             name: field(rawName, 'an antibody name'),
             target: field(rawTarget, 'a target'),
             vendor,
+            leadTimeDays,
             lot: field(rawLot, 'a lot'),
             slot,
             volume: quantity,
@@ -409,13 +417,18 @@ export function openFridge(
 
   function readRun() {
     if (!simulation) throw new RequestError(404, 'Simulation inventory is unavailable.');
-    return db.prepare('SELECT run_id,cursor,prompts,submitted FROM simulation_run WHERE singleton=1').get() as
-      {run_id: string; cursor: number; prompts: string; submitted: string} | undefined;
+    return db.prepare('SELECT run_id,cursor,prompts,submitted,schedule FROM simulation_run WHERE singleton=1').get() as
+      {run_id: string; cursor: number; prompts: string; submitted: string; schedule: string} | undefined;
   }
 
   function simulationState(): SimulationInventoryState {
     const run = readRun();
-    return {runId: run?.run_id ?? null, prompts: JSON.parse(run?.prompts ?? '[]'), submitted: JSON.parse(run?.submitted ?? '[]')};
+    return {
+      runId: run?.run_id ?? null,
+      prompts: JSON.parse(run?.prompts ?? '[]'),
+      submitted: JSON.parse(run?.submitted ?? '[]'),
+      schedule: JSON.parse(run?.schedule ?? 'null'),
+    };
   }
 
   function resetSimulation() {
@@ -424,7 +437,7 @@ export function openFridge(
       db.exec('DELETE FROM inventory_events; DELETE FROM vials; DELETE FROM simulation_run;');
       createDemoInventory().forEach(vial => add(vial, 'LabTwin baseline'));
       const runId = randomUUID();
-      db.prepare("INSERT INTO simulation_run VALUES(1,?,0,'[]','[]')").run(runId);
+      db.prepare("INSERT INTO simulation_run VALUES(1,?,0,'[]','[]','null')").run(runId);
       return {runId};
     });
   }
@@ -471,7 +484,8 @@ export function openFridge(
       const submitted: number[] = JSON.parse(run.submitted);
       const active = submitted.filter(id => prompts.some(prompt => prompt.id === id));
       const cursor = start + updates.length;
-      db.prepare('UPDATE simulation_run SET cursor=?,prompts=?,submitted=? WHERE singleton=1').run(cursor, JSON.stringify(prompts), JSON.stringify(active));
+      const scheduleJson = input.schedule !== undefined ? JSON.stringify(input.schedule) : run.schedule;
+      db.prepare('UPDATE simulation_run SET cursor=?,prompts=?,submitted=?,schedule=? WHERE singleton=1').run(cursor, JSON.stringify(prompts), JSON.stringify(active), scheduleJson);
       return {cursor, submitted: active};
     });
   }
@@ -572,7 +586,17 @@ export function fridgeMiddleware(options: FridgeOptions = {}) {
       }
       store ??= openFridge(pilotPath, seed);
       const match = /^\/api\/fridge\/vials\/([A-Z0-9-]{1,40})(\/actions)?$/.exec(pathname);
-      if (req.method === 'GET' && pathname === '/api/fridge/vials') return send(200, {vials: store.list()});
+      if (req.method === 'GET' && pathname === '/api/fridge/vials') {
+        let schedule = null;
+        try {
+          if (simulationStore || statSync(simulationPath, {throwIfNoEntry: false})) {
+            schedule = connectedSimulation().simulationState().schedule ?? null;
+          }
+        } catch {
+          // Pilot inventory still works if no simulation database exists yet.
+        }
+        return send(200, {vials: store.list(), schedule});
+      }
       if (req.method === 'GET' && match && !match[2]) return send(200, store.details(match[1]));
       if (req.method === 'POST' && pathname === '/api/fridge/import') return send(201, store.importCsv(await readJson(req)));
       if (req.method === 'POST' && match?.[2]) return send(200, store.record(match[1], await readJson(req)));
