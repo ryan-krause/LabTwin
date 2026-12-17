@@ -82,7 +82,7 @@ export default function ActionForm({
   return <form className="fr-action-form" onSubmit={submit}>
     {action === 'checkout' && <div className="fr-field-row">
       <label>96-well plate required volume (µL)<small className="fr-hint">Verifies adequate stock before starting plate</small>
-        <input value={requiredPlateVol} type="number" inputMode="decimal" min="1" step="5" onChange={event => setRequiredPlateVol(event.target.value)} disabled={busy}/>
+        <input value={requiredPlateVol} type="number" inputMode="decimal" min="1" step="any" onChange={event => setRequiredPlateVol(event.target.value)} disabled={busy}/>
       </label>
     </div>}
     {action === 'checkout' && reqVolValid && !insufficientForPlate && <p className="fr-volume-preview" role="status">Adequate volume for 96-well plate: <strong>{volume.toLocaleString()} µL available</strong> (≥ {parsedReqVol.toLocaleString()} µL required)</p>}
